@@ -20,7 +20,7 @@ Every account in the sidebar has its own sealed login, so you can keep as many X
 
 Keyboard: `Ctrl+1…9` switch account · `Ctrl+N` add account · `Ctrl+L` address bar · `F5` reload · `Alt+←/→` back/forward · `F12` developer tools.
 
-## Install
+## Install (Windows)
 
 1. Download `TommyFries-x.y.z-win-x64.zip` from [Releases](https://github.com/captainempiredinosaur-del/TommyFries/releases/latest) and unzip it anywhere.
 2. Run `TommyFries.exe`. No .NET install needed: it is built in.
@@ -30,16 +30,29 @@ Needs Windows 10/11 (64-bit) with the Microsoft Edge WebView2 Runtime (already p
 
 The exe isn't code-signed, so Windows SmartScreen may say *"Windows protected your PC"* the first time. Click **More info → Run anyway**. Each release lists the file's SHA-256 so you can check your copy: `certutil -hashfile TommyFries.exe SHA256`.
 
+## Install (Linux) — beta, untested
+
+> The Linux version is a separate app (GTK + WebKitGTK) with the same features. It has **not been run on a Linux machine yet**, so expect rough edges and please report problems in [Issues](https://github.com/captainempiredinosaur-del/TommyFries/issues).
+
+- **Debian, Ubuntu, Mint, Pop!_OS:** download `tommyfries_x.y.z_all.deb` from [Releases](https://github.com/captainempiredinosaur-del/TommyFries/releases/latest), then double-click it or run `sudo apt install ./tommyfries_*_all.deb`.
+- **Fedora, Arch, openSUSE and others:** download `TommyFries-x.y.z-linux.tar.gz`, install GTK 3 + WebKitGTK for Python (`sudo dnf install python3-gobject gtk3 webkit2gtk4.1` / `sudo pacman -S python-gobject gtk3 webkit2gtk-4.1`), unpack it and run `./install.sh`.
+
+Needs WebKitGTK 2.40 or newer. Data lives in `~/.local/share/tommyfries`. Differences from Windows: no built-in password saving (use a password manager), and blocked ads aren't counted in the footer (blocked popups are).
+
+## Your data (Windows)
+
 **Your data** lives in `%LOCALAPPDATA%\TommyFries`. Put an empty `portable.txt` next to the exe to keep it in a `data` folder beside the exe instead. Logins are stored by the Edge engine, encrypted with your Windows account. TommyFries sends your data nowhere.
 
 ## Build from source
 
-Needs the .NET 8 SDK on Windows.
+Windows: needs the .NET 8 SDK.
 
 ```powershell
 cd src
 dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:PublishReadyToRun=true -o ..\out
 ```
+
+Linux packages: `python3 linux/build.py` (works on any OS) writes the `.deb` and `.tar.gz` to `linux/out/`. Linux self-test (needs Xvfb): `bash linux/selftest.sh "python3 linux/tommyfries.py"`.
 
 Built-in checks: `TommyFries.exe --selftest write <dir> <out.txt>`, then `--selftest read <dir> <out.txt>` (account isolation, sleeping, logins surviving a restart, ad and popup blocking), and `--selftest idle <dir> <out.txt>` (no UI repaints on an idle page).
 

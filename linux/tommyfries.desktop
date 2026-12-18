@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=TommyFries
+GenericName=Web Browser
+Comment=Light browser where every account has its own sealed login
+Exec=tommyfries
+Icon=tommyfries
+Terminal=false
+Categories=Network;WebBrowser;
+Keywords=browser;accounts;email;web;
+StartupWMClass=tommyfries
+StartupNotify=true

@@ -6,3 +6,10 @@
 !/src/
 /src/bin/
 /src/obj/
+!/linux/
+!/.github/
+/linux/out/
+/linux/build/
+/linux/data/
+/linux/__pycache__/
+!/.gitattributes
