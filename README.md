@@ -5,7 +5,7 @@
 <p align="center">A small, fast Windows browser built around <b>accounts instead of tabs</b>.<br>
 Every account in the sidebar has its own sealed login, so you can keep as many X/Twitter, DeviantArt, Gmail or Yahoo accounts as you like.</p>
 
-<p align="center"><a href="../../releases/latest"><b>⬇ Download the latest version</b></a></p>
+<p align="center"><a href="https://github.com/captainempiredinosaur-del/TommyFries/releases/latest"><b>⬇ Download the latest version</b></a></p>
 
 ---
 
@@ -22,7 +22,7 @@ Keyboard: `Ctrl+1…9` switch account · `Ctrl+N` add account · `Ctrl+L` addres
 
 ## Install
 
-1. Download `TommyFries-x.y.z-win-x64.zip` from [Releases](../../releases/latest) and unzip it anywhere.
+1. Download `TommyFries-x.y.z-win-x64.zip` from [Releases](https://github.com/captainempiredinosaur-del/TommyFries/releases/latest) and unzip it anywhere.
 2. Run `TommyFries.exe`. No .NET install needed: it is built in.
 3. Optional: **…** menu → *Create desktop & Start Menu shortcuts*.
 
