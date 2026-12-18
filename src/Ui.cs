@@ -202,7 +202,11 @@ sealed class SmoothList : ListBox
             if (!r.IntersectsWith(e.ClipRectangle)) continue;
             OnDrawItem(new DrawItemEventArgs(e.Graphics, Font, r, i, DrawItemState.Default));
         }
+        Overlay?.Invoke(e.Graphics);
     }
+
+    /// <summary>Drawn on top of the rows in the same buffered pass (drag-and-drop marker).</summary>
+    public event Action<Graphics>? Overlay;
 
     protected override void OnPaintBackground(PaintEventArgs e) { }   // all painting happens in OnPaint
 }

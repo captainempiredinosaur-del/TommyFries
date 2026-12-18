@@ -36,7 +36,7 @@ sealed class MainForm : Form
     readonly Image? logo;
 
     readonly float k;
-    readonly ListBox list;
+    readonly SmoothList list;
     readonly TextBox address;
     readonly Panel host;
     readonly Label mem;
@@ -150,6 +150,7 @@ sealed class MainForm : Form
             {
                 HeaderRow => S(34),
                 HintRow => S(40),
+                NewSectionRow => S(38),
                 _ => S(52),
             });
         };
@@ -189,9 +190,13 @@ sealed class MainForm : Form
         {
             int i = list.IndexFromPoint(e.Location);
             if (i != hover) { InvalidateRow(hover); hover = i; InvalidateRow(hover); }
+            DragMove(e);
         };
         list.MouseLeave += (_, _) => { InvalidateRow(hover); hover = -1; };
-        list.MouseUp += ListMouseUp;
+        list.MouseDown += ListMouseDown;
+        list.MouseUp += (s, e) => { if (!FinishDrag(e)) ListMouseUp(s, e); };
+        list.KeyDown += (_, e) => { if (e.KeyCode == Keys.Escape && dragging) { CancelDrag(); e.Handled = true; } };
+        list.Overlay += DrawDragOverlay;
         add.Click += (_, _) => AddAccount(Section.Get("accounts"));
         menuBtn.Click += (_, _) => SettingsMenu().Show(menuBtn, new Point(0, menuBtn.Height));
         back.Click += (_, _) => { if (current?.IsReady == true && current.Core.CanGoBack) current.Core.GoBack(); };
@@ -447,7 +452,7 @@ sealed class MainForm : Form
     /// <summary>Unread count and address from inbox titles like "Inbox (3) - me@gmail.com - Gmail".</summary>
     void ReadMailTitle(Session s)
     {
-        if (s.Account.Group != "email" || !s.IsReady) return;
+        if (!Section.IsMail(s.Account) || !s.IsReady) return;
         var (unread, address) = MailTitle.Parse(s.Core.DocumentTitle ?? "");
         bool changed = false;
         if (unread is int n && n != s.Account.Unread) { s.Account.Unread = n; changed = true; }
@@ -627,7 +632,7 @@ sealed class MainForm : Form
         }
 
         bool sized = f.HasSize || f.HasPosition;
-        if (!sized && s.Account.Group != "email")
+        if (!sized && !Section.IsMail(s.Account))
         {
             e.Handled = true;
             try { origin.Navigate(e.Uri); } catch { }
@@ -753,6 +758,7 @@ sealed class MainForm : Form
         var row = list.Items[e.Index];
         if (row is HeaderRow hr) { DrawHeaderRow(g, e.Bounds, hr.Section, e.Index == hover); return; }
         if (row is HintRow hint) { DrawHintRow(g, e.Bounds, hint.Section, e.Index == hover); return; }
+        if (row is NewSectionRow) { DrawNewSectionRow(g, e.Bounds, e.Index == hover); return; }
         var a = (Account)row;
 
         bool sel = current?.Account == a;
@@ -794,7 +800,7 @@ sealed class MainForm : Form
 
         // unread badge for inboxes
         int subRight = r.Right - S(26);
-        if (a.Group == "email" && a.Unread > 0)
+        if (Section.IsMail(a) && a.Unread > 0)
         {
             string txt = a.Unread > 999 ? "999+" : a.Unread.ToString();
             var ts = TextRenderer.MeasureText(g, txt, badgeFont, Size.Empty, TextFormatFlags.NoPadding);
@@ -806,7 +812,7 @@ sealed class MainForm : Form
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
             subRight = br.Left - S(6);
         }
-        string sub = a.Group == "email" && !string.IsNullOrEmpty(a.Detected) ? a.Detected! : a.Site;
+        string sub = Section.IsMail(a) && !string.IsNullOrEmpty(a.Detected) ? a.Detected! : a.Site;
         TextRenderer.DrawText(g, sub, subFont, new Rectangle(tx, r.Y + S(28), Math.Max(0, subRight - tx), S(16)), Theme.Sub, flags);
     }
 
@@ -814,12 +820,12 @@ sealed class MainForm : Form
     {
         using (var b = new SolidBrush(Theme.Side)) g.FillRectangle(b, r);
         bool collapsed = store.Data.Collapsed.Contains(sec.Id);
-        var mine = store.Data.Accounts.Where(a => a.Group == sec.Id).ToList();
+        var mine = store.Data.Accounts.Where(a => Section.Get(a.Group) == sec).ToList();
         TextRenderer.DrawText(g, collapsed ? "\uE76C" : "\uE70D", chevronFont, new Rectangle(r.X + S(12), r.Y, S(16), r.Height), Theme.Sub,
             TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter | TextFormatFlags.NoPadding);
-        string title = sec.Title + "  " + mine.Count;
-        int unread = mine.Sum(a => a.Unread);
-        if (sec.Id == "email" && unread > 0) title += $"  ·  {unread:N0} unread";
+        string title = sec.Display + "  " + mine.Count;
+        int unread = mine.Where(Section.IsMail).Sum(a => a.Unread);
+        if (unread > 0) title += $"  ·  {unread:N0} unread";
         TextRenderer.DrawText(g, title, sectionFont, new Rectangle(r.X + S(32), r.Y, r.Width - S(72), r.Height), hot ? Theme.Text : Theme.Sub,
             TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
         var plus = PlusRect(r);
@@ -840,9 +846,16 @@ sealed class MainForm : Form
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
     }
 
+    void DrawNewSectionRow(Graphics g, Rectangle r, bool hot)
+    {
+        using (var b = new SolidBrush(Theme.Side)) g.FillRectangle(b, r);
+        TextRenderer.DrawText(g, "+  New section", subFont, new Rectangle(r.X + S(14), r.Y, r.Width - S(28), r.Height),
+            hot ? Theme.Fry : Theme.Sub, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPrefix);
+    }
+
     /// <summary>Accounts in the order the sidebar shows them (section by section).</summary>
     IEnumerable<Account> DisplayAccounts() =>
-        Section.All.SelectMany(sec => store.Data.Accounts.Where(a => a.Group == sec.Id || (sec == Section.All[0] && Section.All.All(x => x.Id != a.Group))));
+        Section.All.SelectMany(sec => store.Data.Accounts.Where(a => Section.Get(a.Group) == sec));
 
     void RebuildList()
     {
@@ -856,6 +869,7 @@ sealed class MainForm : Form
             foreach (var a in mine) list.Items.Add(a);
             if (mine.Count == 0) list.Items.Add(new HintRow(sec));
         }
+        list.Items.Add(new NewSectionRow());
         list.EndUpdate();
         InvalidateList();
     }
@@ -913,8 +927,14 @@ sealed class MainForm : Form
                 store.Save();
                 RebuildList();
                 break;
+            case HeaderRow h when e.Button == MouseButtons.Right:
+                SectionMenu(h.Section).Show(list, e.Location);
+                break;
             case HintRow hint when e.Button == MouseButtons.Left:
                 AddAccount(hint.Section);
+                break;
+            case NewSectionRow when e.Button == MouseButtons.Left:
+                NewSection();
                 break;
             case Account a when e.Button == MouseButtons.Left:
                 ShowAccount(a);
@@ -949,7 +969,7 @@ sealed class MainForm : Form
         var nlo = new ToolStripMenuItem("Never log out") { Checked = a.NeverLogOut, CheckOnClick = true };
         nlo.CheckedChanged += (_, _) => { a.NeverLogOut = nlo.Checked; store.Save(); };
         m.Items.Add(nlo);
-        var awake = new ToolStripMenuItem(a.Group == "email" ? "Keep awake (live unread count)" : "Keep awake (never sleep)")
+        var awake = new ToolStripMenuItem(Section.IsMail(a) ? "Keep awake (live unread count)" : "Keep awake (never sleep)")
             { Checked = a.KeepAwake, CheckOnClick = true };
         awake.CheckedChanged += (_, _) =>
         {
@@ -972,14 +992,17 @@ sealed class MainForm : Form
         m.Items.Add(new ToolStripSeparator());
         m.Items.Add("Move up", null, (_, _) => MoveAccount(a, -1)).Enabled = idx > 0;
         m.Items.Add("Move down", null, (_, _) => MoveAccount(a, +1)).Enabled = idx < peers.Count - 1;
-        foreach (var other in Section.All.Where(x => x != Section.Get(a.Group)))
-            m.Items.Add($"Move to {char.ToUpper(other.Title[0])}{other.Title[1..].ToLower()}", null, (_, _) =>
+        var others = Section.All.Where(x => x != Section.Get(a.Group)).ToList();
+        var moveTo = new ToolStripMenuItem("Move to section");
+        foreach (var other in others)
+            moveTo.DropDownItems.Add(other.Name, null, (_, _) =>
             {
-                a.Group = other.Id;
                 store.Data.Collapsed.Remove(other.Id);
-                store.Save();
-                RebuildList();
+                MoveAccountTo(a, other.Id, null);
             });
+        moveTo.DropDownItems.Add(new ToolStripSeparator());
+        moveTo.DropDownItems.Add("New section…", null, (_, _) => { var ns = NewSection(); if (ns != null) MoveAccountTo(a, ns.Id, null); });
+        m.Items.Add(moveTo);
         m.Items.Add(new ToolStripSeparator());
         m.Items.Add("Log out (clear this account's data)", null, async (_, _) => await LogOut(a));
         m.Items.Add("Remove account", null, async (_, _) => await RemoveAccount(a)).ForeColor = Theme.Ketchup;
@@ -989,6 +1012,8 @@ sealed class MainForm : Form
     ContextMenuStrip SettingsMenu()
     {
         var m = Ui.Menu();
+        m.Items.Add("New section…", null, (_, _) => NewSection());
+        m.Items.Add(new ToolStripSeparator());
 
         var strict = new ToolStripMenuItem("Strict tracker blocking (faster pages)") { Checked = store.Data.StrictTrackers, CheckOnClick = true };
         strict.CheckedChanged += (_, _) =>
@@ -1112,6 +1137,250 @@ sealed class MainForm : Form
         ShowAccount(a);
     }
 
+    // =====================================================================
+    // Sections you make yourself, and drag-and-drop sorting
+    // =====================================================================
+
+    /// <summary>Asks for a name and adds an empty section at the bottom. Returns it, or null if cancelled.</summary>
+    Section? NewSection()
+    {
+        var n = Ui.Prompt(this, "New section", "Section name (e.g. Art, Alts, Work)", "");
+        return string.IsNullOrWhiteSpace(n) ? null : AddSection(n);
+    }
+
+    Section AddSection(string title)
+    {
+        var si = new SectionInfo { Id = Store.NewSectionId(), Title = title.Trim() };
+        store.Data.Sections.Add(si);
+        Section.Load(store.Data.Sections);
+        store.Save();
+        RebuildList();
+        return Section.Get(si.Id);
+    }
+
+    void RenameSection(Section sec, string title)
+    {
+        var si = store.Data.Sections.FirstOrDefault(x => x.Id == sec.Id);
+        if (si == null || !sec.IsCustom || string.IsNullOrWhiteSpace(title)) return;
+        si.Title = title.Trim();
+        Section.Load(store.Data.Sections);
+        store.Save();
+        RebuildList();
+    }
+
+    void MoveSection(Section sec, int d)
+    {
+        var L = store.Data.Sections;
+        int i = L.FindIndex(x => x.Id == sec.Id), j = i + d;
+        if (i < 0 || j < 0 || j >= L.Count) return;
+        (L[i], L[j]) = (L[j], L[i]);
+        Section.Load(L);
+        store.Save();
+        RebuildList();
+    }
+
+    /// <summary>Deletes one of your sections. Its accounts go back to ACCOUNTS; nothing is logged out or deleted.</summary>
+    void DeleteSection(Section sec)
+    {
+        if (!sec.IsCustom) return;
+        foreach (var a in store.Data.Accounts.Where(a => a.Group == sec.Id)) a.Group = "accounts";
+        store.Data.Sections.RemoveAll(x => x.Id == sec.Id);
+        store.Data.Collapsed.Remove(sec.Id);
+        Section.Load(store.Data.Sections);
+        store.Save();
+        RebuildList();
+    }
+
+    ContextMenuStrip SectionMenu(Section sec)
+    {
+        var m = Ui.Menu();
+        int idx = store.Data.Sections.FindIndex(x => x.Id == sec.Id);
+        m.Items.Add(sec.IsCustom ? "Add account here…" : sec.AddLabel + "…", null, (_, _) => AddAccount(sec));
+        m.Items.Add("New section…", null, (_, _) => NewSection());
+        m.Items.Add(new ToolStripSeparator());
+        m.Items.Add("Rename section…", null, (_, _) =>
+        {
+            var n = Ui.Prompt(this, "Rename section", "Section name", sec.Title);
+            if (!string.IsNullOrWhiteSpace(n)) RenameSection(sec, n);
+        }).Enabled = sec.IsCustom;
+        m.Items.Add("Move section up", null, (_, _) => MoveSection(sec, -1)).Enabled = idx > 0;
+        m.Items.Add("Move section down", null, (_, _) => MoveSection(sec, +1)).Enabled = idx >= 0 && idx < store.Data.Sections.Count - 1;
+        if (sec.IsCustom)
+        {
+            m.Items.Add(new ToolStripSeparator());
+            m.Items.Add("Delete section…", null, (_, _) =>
+            {
+                int n = store.Data.Accounts.Count(a => a.Group == sec.Id);
+                string what = n == 0 ? "It is empty." : $"Its {n} account{(n == 1 ? "" : "s")} move back to ACCOUNTS. Nothing is logged out or deleted.";
+                if (MessageBox.Show(this, $"Delete the section \"{sec.Title}\"?\n\n{what}", "TommyFries",
+                        MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                    DeleteSection(sec);
+            }).ForeColor = Theme.Ketchup;
+        }
+        return m;
+    }
+
+    /// <summary>Puts an account into a section, before another account or at the end of the section.</summary>
+    void MoveAccountTo(Account a, string sectionId, Account? before)
+    {
+        if (before == a) return;
+        var L = store.Data.Accounts;
+        if (!L.Remove(a)) return;
+        a.Group = sectionId;
+        int at;
+        if (before != null && L.Contains(before)) at = L.IndexOf(before);
+        else
+        {
+            int last = L.FindLastIndex(x => Section.Get(x.Group).Id == sectionId);
+            at = last < 0 ? L.Count : last + 1;
+        }
+        L.Insert(at, a);
+        store.Save();
+        RebuildList();
+    }
+
+    sealed record DropTarget(string SectionId, Account? Before, int LineY, int Highlight);
+
+    Account? dragAcct;
+    Point dragStart;
+    bool dragging;
+    DropTarget? drop;
+    System.Windows.Forms.Timer? dragScroll;
+
+    void ListMouseDown(object? sender, MouseEventArgs e)
+    {
+        dragging = false;
+        drop = null;
+        dragAcct = null;
+        if (e.Button != MouseButtons.Left) return;
+        int i = list.IndexFromPoint(e.Location);
+        if (i >= 0 && i < list.Items.Count && list.Items[i] is Account a) { dragAcct = a; dragStart = e.Location; }
+    }
+
+    void DragMove(MouseEventArgs e)
+    {
+        if (dragAcct == null || (e.Button & MouseButtons.Left) == 0) return;
+        if (!dragging)
+        {
+            var ds = SystemInformation.DragSize;
+            if (Math.Abs(e.X - dragStart.X) < ds.Width && Math.Abs(e.Y - dragStart.Y) < ds.Height) return;
+            dragging = true;
+            list.Cursor = Cursors.Hand;
+            if (dragScroll == null)
+            {
+                dragScroll = new System.Windows.Forms.Timer { Interval = 60 };
+                dragScroll.Tick += (_, _) => DragScrollTick();
+            }
+            dragScroll.Start();
+        }
+        UpdateDrop(e.Location);
+    }
+
+    void UpdateDrop(Point p)
+    {
+        var t = ComputeDrop(p);
+        if (t == drop) return;
+        drop = t;
+        InvalidateList();
+    }
+
+    /// <summary>Scrolls the sidebar while an account is dragged near its top or bottom edge.</summary>
+    void DragScrollTick()
+    {
+        if (!dragging) { dragScroll?.Stop(); return; }
+        var p = list.PointToClient(Cursor.Position);
+        int edge = S(28), old = list.TopIndex;
+        if (p.Y < edge && list.TopIndex > 0) list.TopIndex--;
+        else if (p.Y > list.ClientSize.Height - edge) list.TopIndex++;
+        if (list.TopIndex != old) { drop = null; UpdateDrop(p); InvalidateList(); }
+    }
+
+    /// <summary>Where a dragged account would land if dropped at this point of the sidebar.</summary>
+    DropTarget? ComputeDrop(Point p)
+    {
+        int n = list.Items.Count;
+        if (n == 0) return null;
+        int i = list.IndexFromPoint(p);
+        if (i < 0 || i >= n)
+        {
+            // below the last row: treat as the bottom half of the last real row
+            i = n - 1;
+            while (i > 0 && list.Items[i] is NewSectionRow) i--;
+            var lr = list.GetItemRectangle(i);
+            p = new Point(p.X, lr.Bottom - 1);
+        }
+        var r = list.GetItemRectangle(i);
+        switch (list.Items[i])
+        {
+            case Account b:
+            {
+                var sec = Section.Get(b.Group);
+                if (p.Y < r.Top + r.Height / 2) return new(sec.Id, b, r.Top, -1);
+                var next = i + 1 < n && list.Items[i + 1] is Account nx && Section.Get(nx.Group) == sec ? nx : null;
+                return new(sec.Id, next, r.Bottom, -1);
+            }
+            case HeaderRow h:
+            {
+                if (store.Data.Collapsed.Contains(h.Section.Id)) return new(h.Section.Id, null, -1, i);
+                var first = i + 1 < n && list.Items[i + 1] is Account f ? f : null;
+                return first != null ? new(h.Section.Id, first, r.Bottom, -1) : new(h.Section.Id, null, -1, i);
+            }
+            case HintRow hint:
+                return new(hint.Section.Id, null, -1, i);
+            case NewSectionRow:
+                return i > 0 ? ComputeDrop(new Point(p.X, list.GetItemRectangle(i - 1).Bottom - 1)) : null;
+        }
+        return null;
+    }
+
+    bool FinishDrag(MouseEventArgs e)
+    {
+        bool was = dragging;
+        var a = dragAcct;
+        var t = drop;
+        CancelDrag();
+        if (!was) return false;
+        if (a != null && t != null && list.ClientRectangle.Contains(e.Location)) MoveAccountTo(a, t.SectionId, t.Before);
+        return true;
+    }
+
+    void CancelDrag()
+    {
+        bool was = dragging;
+        dragging = false;
+        dragAcct = null;
+        drop = null;
+        dragScroll?.Stop();
+        list.Cursor = Cursors.Default;
+        if (was) InvalidateList();
+    }
+
+    void DrawDragOverlay(Graphics g)
+    {
+        if (!dragging) return;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        int di = dragAcct == null ? -1 : list.Items.IndexOf(dragAcct);
+        if (di >= 0)
+            using (var b = new SolidBrush(Color.FromArgb(150, Theme.Side))) g.FillRectangle(b, list.GetItemRectangle(di));
+        if (drop == null) return;
+        float w = Math.Max(2f, 2 * k);
+        if (drop.Highlight >= 0 && drop.Highlight < list.Items.Count)
+        {
+            var r = Rectangle.Inflate(list.GetItemRectangle(drop.Highlight), -S(6), -S(2));
+            using var pen = new Pen(Theme.Fry, w);
+            using var path = Ui.RoundRect(r, S(6));
+            g.DrawPath(pen, path);
+        }
+        else if (drop.LineY >= 0)
+        {
+            int y = Math.Clamp(drop.LineY, 1, list.ClientSize.Height - 2), x0 = S(14), x1 = list.ClientSize.Width - S(14), d = S(8);
+            using var pen = new Pen(Theme.Fry, w);
+            g.DrawLine(pen, x0, y, x1, y);
+            using var b = new SolidBrush(Theme.Fry);
+            g.FillEllipse(b, x0 - d / 2, y - d / 2, d, d);
+        }
+    }
+
     void MoveAccount(Account a, int d)
     {
         // swap with the neighbour in the same section
@@ -1183,7 +1452,7 @@ sealed class MainForm : Form
         var log = new List<string>();
         try
         {
-            store.Data.IdleUnloadSeconds = 3;
+            if (selftest is "write" or "read" or "idle") store.Data.IdleUnloadSeconds = 3;   // only the tests that check sleeping
             var A = store.Data.Accounts[0];
             var B = store.Data.Accounts[1];
 
@@ -1225,13 +1494,109 @@ sealed class MainForm : Form
                 Close();
                 return;
             }
+            if (selftest == "sections")
+            {
+                // Sorting update: everything goes through the real mouse handlers and menus' code paths.
+                string Ids() => string.Join(",", store.Data.Accounts.Select(x => x.Id).OrderBy(x => x));
+                string idsBefore = Ids();
+                int Row(Func<object, bool> f) { for (int i = 0; i < list.Items.Count; i++) if (f(list.Items[i])) return i; return -1; }
+                Point At(int i, double fy) { var r = list.GetItemRectangle(i); return new Point(r.X + r.Width / 2, r.Y + (int)(r.Height * fy)); }
+                void Drag(Point from, Point to, string? shot = null)
+                {
+                    ListMouseDown(list, new MouseEventArgs(MouseButtons.Left, 1, from.X, from.Y, 0));
+                    DragMove(new MouseEventArgs(MouseButtons.Left, 0, from.X, from.Y + 12, 0));
+                    DragMove(new MouseEventArgs(MouseButtons.Left, 0, to.X, to.Y, 0));
+                    if (shot != null)
+                        using (var bmp = new Bitmap(list.Width, Math.Min(list.Height, S(640))))
+                        {
+                            list.DrawToBitmap(bmp, new Rectangle(Point.Empty, bmp.Size));
+                            bmp.Save(Path.Combine(dataDir, shot), ImageFormat.Png);
+                        }
+                    FinishDrag(new MouseEventArgs(MouseButtons.Left, 1, to.X, to.Y, 0));
+                }
+                void Check(bool ok, string what) => log.Add((ok ? "PASS " : "FAIL ") + what);
+                // Real lists can be long: open ACCOUNTS, close EMAIL, use a tall window, so the rows being dragged are on screen.
+                var savedCollapsed = store.Data.Collapsed.ToList();
+                store.Data.Collapsed.Clear();
+                store.Data.Collapsed.Add("email");
+                WindowState = FormWindowState.Maximized;
+                await Task.Delay(400);
+                RebuildList();
+                list.TopIndex = 0;
+                var first = DisplayAccounts().First(x => Section.Get(x.Group).Id == "accounts");
+                string firstHome = first.Group;
+
+                var art = AddSection("Art");
+                Check(list.Items.OfType<HeaderRow>().Any(h => h.Section.Id == art.Id) && Row(o => o is HintRow h && h.Section.Id == art.Id) >= 0,
+                    "new section ART shows in the sidebar with its add row");
+                Drag(At(Row(o => o == first), 0.5), At(Row(o => o is HintRow h && h.Section.Id == art.Id), 0.5), "drag-box.png");
+                Check(first.Group == art.Id && Row(o => o == first) == Row(o => o is HeaderRow h && h.Section.Id == art.Id) + 1,
+                    $"dragging \"{first.Name}\" onto ART puts it in ART");
+
+                var target = DisplayAccounts().FirstOrDefault(x => Section.Get(x.Group).Id == "accounts");
+                if (target != null)
+                {
+                    Drag(At(Row(o => o == first), 0.5), At(Row(o => o == target), 0.2), "drag-line.png");
+                    var acc = DisplayAccounts().Where(x => Section.Get(x.Group).Id == "accounts").ToList();
+                    Check(first.Group == "accounts" && acc.IndexOf(first) == acc.IndexOf(target) - 1,
+                        $"dragging it onto the top half of \"{target.Name}\" puts it right above it");
+                }
+                ListMouseDown(list, new MouseEventArgs(MouseButtons.Left, 1, At(Row(o => o == first), 0.5).X, At(Row(o => o == first), 0.5).Y, 0));
+                bool moved = FinishDrag(new MouseEventArgs(MouseButtons.Left, 1, 1, 1, 0));
+                Check(dragAcct == null && !moved && first.Group == "accounts", "a plain click (no drag) moves nothing");
+
+                Drag(At(Row(o => o == first), 0.5), At(Row(o => o is HeaderRow h && h.Section.Id == "email"), 0.5));
+                Check(first.Group == "email" && Row(o => o == first) < 0, "dropping on a closed section's header puts the account inside it");
+                MoveAccountTo(first, firstHome, target);
+
+                RenameSection(art, "Art stuff");
+                Check(Section.Get(art.Id).Title == "Art stuff" && Row(o => o is HeaderRow h && h.Section.Display == "ART STUFF") >= 0, "rename section");
+                var alts = AddSection("Alts");
+                MoveSection(alts, -1);
+                var order = store.Data.Sections.Select(x => x.Id).ToList();
+                Check(order.IndexOf(alts.Id) < order.IndexOf(art.Id), "move section up");
+                MoveAccountTo(first, art.Id, null);
+                DeleteSection(Section.Get(art.Id));
+                Check(first.Group == "accounts" && store.Data.Sections.All(x => x.Id != art.Id),
+                    "deleting a section moves its accounts back to ACCOUNTS");
+                MoveAccountTo(first, firstHome, target);
+
+                var ghost = new Account { Id = "ghost-test", Name = "Ghost", HomeUrl = "https://example.com/", Group = "sec-gone" };
+                store.Data.Accounts.Add(ghost);
+                RebuildList();
+                int gh = Row(o => o == ghost), ah = Row(o => o is HeaderRow h && h.Section.Id == "accounts"),
+                    eh = Row(o => o is HeaderRow h && h.Section.Id == "email");
+                Check(gh > ah && gh < eh, "an account whose section is missing still shows, under ACCOUNTS");
+                store.Data.Accounts.Remove(ghost);
+                store.Data.Collapsed.Clear();
+                store.Data.Collapsed.AddRange(savedCollapsed);
+                store.Save();
+                RebuildList();
+
+                var json = File.ReadAllText(Path.Combine(dataDir, "accounts.json"));
+                Check(json.Contains("\"Alts\"") && !json.Contains(art.Id), "sections are saved in accounts.json");
+                Check(Ids() == idsBefore, $"no account lost or added ({store.Data.Accounts.Count} accounts)");
+                foreach (var row in list.Items)
+                    log.Add(row switch
+                    {
+                        HeaderRow h => "ROW header " + h.Section.Display,
+                        HintRow h => "ROW hint " + h.Section.AddLabel,
+                        NewSectionRow => "ROW new-section",
+                        Account x => $"ROW account \"{x.Name}\" group={x.Group}",
+                        _ => "ROW ?",
+                    });
+                File.WriteAllLines(outFile!, log);
+                Close();
+                return;
+            }
             if (selftest == "load")
             {
                 // Only reads the account list (copied from a real install): what the sidebar shows.
                 foreach (var row in list.Items)
                     log.Add(row switch
                     {
-                        HeaderRow h => "ROW header " + h.Section.Title,
+                        HeaderRow h => "ROW header " + h.Section.Display,
+                        NewSectionRow => "ROW new-section",
                         HintRow h => "ROW hint " + h.Section.AddLabel,
                         Account a => $"ROW account \"{a.Name}\" group={a.Group} home={a.HomeUrl} last={a.LastUrl} blockAds={a.BlockAds} icon={icons.ContainsKey(a.Id)}",
                         _ => "ROW ?",

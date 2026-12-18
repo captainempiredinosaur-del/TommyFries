@@ -23,8 +23,16 @@ public sealed class Account
         : HomeUrl;
 }
 
+/// <summary>A sidebar section as saved: built-ins ("accounts", "email") and your own, in sidebar order.</summary>
+public sealed class SectionInfo
+{
+    public string Id { get; set; } = "";
+    public string Title { get; set; } = "";
+}
+
 public sealed class AppData
 {
+    public List<SectionInfo> Sections { get; set; } = new();
     public List<Account> Accounts { get; set; } = new();
     public string? LastAccountId { get; set; }
     public int IdleUnloadSeconds { get; set; } = 20;   // 0 = never unload hidden accounts
@@ -51,7 +59,9 @@ public sealed class Store
             try { d = JsonSerializer.Deserialize<AppData>(File.ReadAllText(path)); } catch { }
         }
         Data = d ?? Defaults(selftest);
-        if (d == null) Save();
+        bool changed = NormalizeSections(Data);
+        Section.Load(Data.Sections);
+        if (d == null || changed) Save();
     }
 
     static AppData Defaults(bool selftest) => selftest
@@ -71,6 +81,34 @@ public sealed class Store
                 new Account { Id = "deviantart", Name = "DeviantArt", HomeUrl = "https://www.deviantart.com/", Color = "#05CC47" },
             }
         };
+
+    /// <summary>
+    /// Upgrade older files: make sure both built-in sections are listed (in their old order) and drop
+    /// empty or duplicate entries. Accounts are never touched here: one whose section is missing is just
+    /// shown under ACCOUNTS until it is moved.
+    /// </summary>
+    static bool NormalizeSections(AppData d)
+    {
+        int before = d.Sections.Count;
+        var seen = new HashSet<string>();
+        d.Sections.RemoveAll(si => string.IsNullOrWhiteSpace(si.Id) || !seen.Add(si.Id));
+        bool changed = d.Sections.Count != before;
+        foreach (var (id, i) in new[] { ("accounts", 0), ("email", 1) })
+            if (!d.Sections.Any(si => si.Id == id))
+            {
+                d.Sections.Insert(Math.Min(i, d.Sections.Count), new SectionInfo { Id = id });
+                changed = true;
+            }
+        foreach (var si in d.Sections.Where(si => si.Title.Length == 0 && si.Id is not ("accounts" or "email")))
+            si.Title = "Section";
+        return changed;
+    }
+
+    public static string NewSectionId()
+    {
+        const string c = "abcdefghijkmnpqrstuvwxyz23456789";
+        return "sec-" + string.Concat(Enumerable.Range(0, 6).Select(_ => c[Random.Shared.Next(c.Length)]));
+    }
 
     public void Save()
     {

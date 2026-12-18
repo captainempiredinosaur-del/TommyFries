@@ -2,10 +2,10 @@ using System.Text.RegularExpressions;
 
 namespace TommyFries;
 
-/// <summary>A sidebar section (Accounts, Email) and the one-click sites offered when adding to it.</summary>
+/// <summary>A sidebar section (Accounts, Email, or one you made) and the one-click sites offered when adding to it.</summary>
 sealed record Section(string Id, string Title, string AddLabel, string Hint, (string Name, string Url)[] Presets)
 {
-    public static readonly Section[] All =
+    public static readonly Section[] BuiltIn =
     {
         new("accounts", "ACCOUNTS", "Add account",
             "Every account gets its own sealed cookie jar.\nAdd the same site as many times as you like.",
@@ -31,12 +31,48 @@ sealed record Section(string Id, string Title, string AddLabel, string Hint, (st
             }),
     };
 
-    public static Section Get(string id) => All.FirstOrDefault(s => s.Id == id) ?? All[0];
+    /// <summary>Every section in sidebar order. Set by <see cref="Load"/> from the saved list.</summary>
+    public static Section[] All { get; private set; } = BuiltIn;
+
+    static readonly (string Name, string Url)[] AllPresets = BuiltIn.SelectMany(s => s.Presets).ToArray();
+
+    public bool IsCustom => BuiltIn.All(b => b.Id != Id);
+    /// <summary>Header text, e.g. "ACCOUNTS" or "ART".</summary>
+    public string Display => Title.ToUpperInvariant();
+    /// <summary>Name for menus, e.g. "Accounts" or "Art".</summary>
+    public string Name => IsCustom ? Title : char.ToUpper(Title[0]) + Title[1..].ToLowerInvariant();
+
+    public static void Load(IEnumerable<SectionInfo> order)
+    {
+        var list = new List<Section>();
+        foreach (var si in order)
+        {
+            var b = BuiltIn.FirstOrDefault(x => x.Id == si.Id);
+            var sec = b ?? Custom(si);
+            if (list.All(x => x.Id != sec.Id)) list.Add(sec);
+        }
+        foreach (var b in BuiltIn) if (list.All(x => x.Id != b.Id)) list.Add(b);
+        All = list.ToArray();
+    }
+
+    public static Section Custom(SectionInfo si) => new(si.Id, si.Title, "Add to " + si.Title,
+        "Drag accounts here from other sections,\nor add a new one. Any site works.", AllPresets);
+
+    /// <summary>The section an account shows in. Unknown ids fall back to ACCOUNTS, so nothing ever disappears.</summary>
+    public static Section Get(string id) => All.FirstOrDefault(s => s.Id == id) ?? BuiltIn[0];
+
+    static readonly HashSet<string> MailSites = new(BuiltIn[1].Presets.Select(p => SiteOf(p.Url)));
+    static string SiteOf(string url) => Uri.TryCreate(url, UriKind.Absolute, out var u)
+        ? (u.Host.StartsWith("www.") ? u.Host[4..] : u.Host) : url;
+
+    /// <summary>Inboxes keep their unread count and address wherever you sort them.</summary>
+    public static bool IsMail(Account a) => a.Group == "email" || MailSites.Contains(a.Site);
 }
 
 /// <summary>Sidebar rows that are not accounts.</summary>
 sealed record HeaderRow(Section Section);
 sealed record HintRow(Section Section);
+sealed record NewSectionRow;
 
 static class MailTitle
 {

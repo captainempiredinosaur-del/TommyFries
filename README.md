@@ -14,6 +14,7 @@ Every account in the sidebar has its own sealed login, so you can keep as many X
 - **Separate logins per account.** Each sidebar entry has its own cookies and saved passwords. Add the same site as many times as you want; the accounts never see each other.
 - **Sleeping accounts use no memory.** Only the account on screen is loaded. Hidden ones freeze, then unload completely, and stay logged in. The footer shows awake/asleep counts and memory use.
 - **Never log out.** Logins survive closing and reopening the browser.
+- **Sort accounts your way.** Make your own sections (Art, Alts, Work…), then drag accounts between and within them. Right-click a section header to rename, move or delete it; deleting one never logs anything out.
 - **ACCOUNTS and EMAIL sections.** One-click Gmail, Yahoo Mail, GuerrillaMail, Outlook and Proton Mail, with unread-count badges. "Keep awake" keeps an inbox live in the background.
 - **Built-in ad and popup blocker.** Ad, tracker and popunder networks are blocked before they download. Add your own domains, or switch blocking off for a single account.
 - **Small and light.** Uses the Microsoft Edge WebView2 engine that already ships with Windows.
@@ -34,10 +35,10 @@ The exe isn't code-signed, so Windows SmartScreen may say *"Windows protected yo
 
 > The Linux version is a separate app (GTK + WebKitGTK) with the same features. It has **not been run on a Linux machine yet**, so expect rough edges and please report problems in [Issues](https://github.com/captainempiredinosaur-del/TommyFries/issues).
 
-- **Debian, Ubuntu, Mint, Pop!_OS:** download `tommyfries_x.y.z_all.deb` from [Releases](https://github.com/captainempiredinosaur-del/TommyFries/releases/latest), then double-click it or run `sudo apt install ./tommyfries_*_all.deb`.
-- **Fedora, Arch, openSUSE and others:** download `TommyFries-x.y.z-linux.tar.gz`, install GTK 3 + WebKitGTK for Python (`sudo dnf install python3-gobject gtk3 webkit2gtk4.1` / `sudo pacman -S python-gobject gtk3 webkit2gtk-4.1`), unpack it and run `./install.sh`.
+- **Debian, Ubuntu, Mint, Pop!_OS:** download `tommyfries_1.2.0_all.deb` from the [1.2.0 release](https://github.com/captainempiredinosaur-del/TommyFries/releases/tag/v1.2.0), then double-click it or run `sudo apt install ./tommyfries_*_all.deb`.
+- **Fedora, Arch, openSUSE and others:** download `TommyFries-1.2.0-linux.tar.gz` from the same release, install GTK 3 + WebKitGTK for Python (`sudo dnf install python3-gobject gtk3 webkit2gtk4.1` / `sudo pacman -S python-gobject gtk3 webkit2gtk-4.1`), unpack it and run `./install.sh`.
 
-Needs WebKitGTK 2.40 or newer. Data lives in `~/.local/share/tommyfries`. Differences from Windows: no built-in password saving (use a password manager), and blocked ads aren't counted in the footer (blocked popups are).
+Needs WebKitGTK 2.40 or newer. The Linux version is still 1.2.0 (no custom sections yet). Data lives in `~/.local/share/tommyfries`. Differences from Windows: no built-in password saving (use a password manager), and blocked ads aren't counted in the footer (blocked popups are).
 
 ## Your data (Windows)
 
