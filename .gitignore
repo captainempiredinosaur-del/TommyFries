@@ -1,0 +1,8 @@
+# Allowlist: only the source and repo docs are ever uploaded.
+# Everything else in this folder (data = logins, backup, release, exe) stays local.
+/*
+!/.gitignore
+!/README.md
+!/src/
+/src/bin/
+/src/obj/

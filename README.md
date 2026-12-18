@@ -1,0 +1,49 @@
+<p align="center"><img src="src/fries.png" width="96" alt="TommyFries"></p>
+
+<h1 align="center">TommyFries</h1>
+
+<p align="center">A small, fast Windows browser built around <b>accounts instead of tabs</b>.<br>
+Every account in the sidebar has its own sealed login, so you can keep as many X/Twitter, DeviantArt, Gmail or Yahoo accounts as you like.</p>
+
+<p align="center"><a href="../../releases/latest"><b>⬇ Download the latest version</b></a></p>
+
+---
+
+## Features
+
+- **Separate logins per account.** Each sidebar entry has its own cookies and saved passwords. Add the same site as many times as you want; the accounts never see each other.
+- **Sleeping accounts use no memory.** Only the account on screen is loaded. Hidden ones freeze, then unload completely, and stay logged in. The footer shows awake/asleep counts and memory use.
+- **Never log out.** Logins survive closing and reopening the browser.
+- **ACCOUNTS and EMAIL sections.** One-click Gmail, Yahoo Mail, GuerrillaMail, Outlook and Proton Mail, with unread-count badges. "Keep awake" keeps an inbox live in the background.
+- **Built-in ad and popup blocker.** Ad, tracker and popunder networks are blocked before they download. Add your own domains, or switch blocking off for a single account.
+- **Small and light.** Uses the Microsoft Edge WebView2 engine that already ships with Windows.
+
+Keyboard: `Ctrl+1…9` switch account · `Ctrl+N` add account · `Ctrl+L` address bar · `F5` reload · `Alt+←/→` back/forward · `F12` developer tools.
+
+## Install
+
+1. Download `TommyFries-x.y.z-win-x64.zip` from [Releases](../../releases/latest) and unzip it anywhere.
+2. Run `TommyFries.exe`. No .NET install needed: it is built in.
+3. Optional: **…** menu → *Create desktop & Start Menu shortcuts*.
+
+Needs Windows 10/11 (64-bit) with the Microsoft Edge WebView2 Runtime (already part of Windows 11).
+
+The exe isn't code-signed, so Windows SmartScreen may say *"Windows protected your PC"* the first time. Click **More info → Run anyway**. Each release lists the file's SHA-256 so you can check your copy: `certutil -hashfile TommyFries.exe SHA256`.
+
+**Your data** lives in `%LOCALAPPDATA%\TommyFries`. Put an empty `portable.txt` next to the exe to keep it in a `data` folder beside the exe instead. Logins are stored by the Edge engine, encrypted with your Windows account. TommyFries sends your data nowhere.
+
+## Build from source
+
+Needs the .NET 8 SDK on Windows.
+
+```powershell
+cd src
+dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:PublishReadyToRun=true -o ..\out
+```
+
+Built-in checks: `TommyFries.exe --selftest write <dir> <out.txt>`, then `--selftest read <dir> <out.txt>` (account isolation, sleeping, logins surviving a restart, ad and popup blocking), and `--selftest idle <dir> <out.txt>` (no UI repaints on an idle page).
+
+## License
+
+Copyright © 2026 captainempiredinosaur-del. **All rights reserved.**
+You may download and use TommyFries. You may not copy, modify, or redistribute the code or the program without permission.

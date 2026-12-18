@@ -1,0 +1,78 @@
+namespace TommyFries;
+
+sealed class AddAccountDialog : DarkDialog
+{
+    readonly TextBox name, url;
+    readonly List<Account> existing;
+    readonly List<Button> chips = new();
+
+    public string AccountName => name.Text.Trim();
+    public string Url => Store.NormalizeUrl(url.Text);
+
+    public AddAccountDialog(Section section, List<Account> existing) : base(section.AddLabel)
+    {
+        this.existing = existing;
+        float k = DeviceDpi / 96f;
+        int S(int v) => (int)Math.Round(v * k);
+        ClientSize = new Size(S(470), S(318));
+
+        var head = new Label
+        {
+            Text = section.Hint,
+            ForeColor = Theme.Sub, AutoSize = true, Location = new Point(S(16), S(12)),
+        };
+
+        var flow = new FlowLayoutPanel { Location = new Point(S(12), S(56)), Size = new Size(S(450), S(76)), BackColor = Theme.Side };
+        var chipFont = new Font("Segoe UI", 9f);
+        foreach (var p in section.Presets)
+        {
+            var b = Ui.FlatButton(p.Name, Theme.Text, Theme.Field, chipFont);
+            b.AutoSize = true;
+            b.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            b.Padding = new Padding(S(6), S(2), S(6), S(2));
+            b.Margin = new Padding(S(4));
+            b.Click += (_, _) => Pick(b, p.Name, p.Url);
+            chips.Add(b);
+            flow.Controls.Add(b);
+        }
+
+        var nl = new Label { Text = "Name", ForeColor = Theme.Sub, AutoSize = true, Location = new Point(S(16), S(140)) };
+        name = Ui.Field(new Font("Segoe UI", 10f));
+        name.SetBounds(S(16), S(162), S(438), S(28));
+
+        var ul = new Label { Text = "Site address", ForeColor = Theme.Sub, AutoSize = true, Location = new Point(S(16), S(200)) };
+        url = Ui.Field(new Font("Segoe UI", 10f));
+        url.SetBounds(S(16), S(222), S(438), S(28));
+
+        var ok = Ui.FlatButton(section.AddLabel, Color.Black, Theme.Fry, new Font("Segoe UI Semibold", 9.5f));
+        ok.FlatAppearance.MouseOverBackColor = Color.FromArgb(255, 205, 90);
+        ok.SetBounds(S(256), S(270), S(110), S(34));
+        ok.Click += (_, _) =>
+        {
+            if (url.Text.Trim().Length == 0) { url.Focus(); return; }
+            if (name.Text.Trim().Length == 0) name.Text = Url;
+            DialogResult = DialogResult.OK;
+        };
+        var cancel = Ui.FlatButton("Cancel", Theme.Text, Theme.Field, new Font("Segoe UI", 9.5f));
+        cancel.SetBounds(S(372), S(270), S(82), S(34));
+        cancel.DialogResult = DialogResult.Cancel;
+
+        Controls.AddRange(new Control[] { head, flow, nl, name, ul, url, ok, cancel });
+        AcceptButton = ok;
+        CancelButton = cancel;
+    }
+
+    void Pick(Button chip, string presetName, string presetUrl)
+    {
+        foreach (var c in chips) { c.BackColor = Theme.Field; c.ForeColor = Theme.Text; }
+        chip.BackColor = Theme.Fry;
+        chip.ForeColor = Color.Black;
+        url.Text = presetUrl;
+
+        string site = new Uri(presetUrl).Host.Replace("www.", "");
+        int n = existing.Count(a => a.Site == site);
+        name.Text = n == 0 ? presetName : $"{presetName} {n + 1}";
+        name.Focus();
+        name.SelectAll();
+    }
+}

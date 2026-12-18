@@ -1,0 +1,1306 @@
+using System.Diagnostics;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Drawing.Text;
+using System.Reflection;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+
+namespace TommyFries;
+
+/// <summary>One loaded (awake) account: a WebView2 bound to that account's own profile.</summary>
+sealed class Session
+{
+    public required Account Account { get; init; }
+    public required WebView2 View { get; init; }
+    public DateTime HiddenSince = DateTime.MaxValue;
+    public readonly TaskCompletionSource Ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public readonly TaskCompletionSource FirstLoad = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public bool IsReady => Ready.Task.IsCompletedSuccessfully && !Dead;
+    public bool Loading;
+    public bool Dead;
+    public string? CosmeticId;
+    public CoreWebView2 Core => View.CoreWebView2;
+}
+
+sealed class MainForm : Form
+{
+    readonly string dataDir, iconDir;
+    readonly Store store;
+    readonly string? selftest, outFile;
+    CoreWebView2Environment? env;
+
+    readonly Dictionary<string, Session> sessions = new();
+    Session? current;
+    readonly Dictionary<string, Image> icons = new();
+    readonly Image? logo;
+
+    readonly float k;
+    readonly ListBox list;
+    readonly TextBox address;
+    readonly Panel host;
+    readonly Label mem;
+    readonly Button back, fwd, reload, homeBtn;
+    readonly ToolTip tips = new();
+    readonly System.Windows.Forms.Timer tick;
+    readonly Font nameFont, subFont, glyphFont, letterFont, badgeFont, sectionFont, chevronFont;
+
+    int hover = -1;
+    int adsBlocked, popupsBlocked;
+    // repaint diagnostics (shown only by --selftest idle)
+    int chromeCalls, chromeRepaints, listRepaints, memRepaints;
+    bool closeReady, tickBusy, minimizedHide;
+    DateTime lastCookieSave = DateTime.Now;
+
+    int S(int v) => (int)Math.Round(v * k);
+
+    public MainForm(string dataDir, string? selftest, string? outFile)
+    {
+        this.dataDir = dataDir;
+        this.selftest = selftest;
+        this.outFile = outFile;
+        store = new Store(dataDir, selftest != null && selftest != "load");
+        iconDir = Path.Combine(dataDir, "icons");
+        Directory.CreateDirectory(iconDir);
+        AdBlock.Load(dataDir);
+
+        AutoScaleMode = AutoScaleMode.None;
+        k = DeviceDpi / 96f;
+        Text = "TommyFries";
+        try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+        try
+        {
+            using var rs = Assembly.GetExecutingAssembly().GetManifestResourceStream("fries.png");
+            if (rs != null) logo = new Bitmap(rs);
+        }
+        catch { }
+
+        BackColor = Theme.Bg;
+        ForeColor = Theme.Text;
+        Font = new Font("Segoe UI", 9f);
+        nameFont = new Font("Segoe UI Semibold", 9.5f);
+        subFont = new Font("Segoe UI", 8f);
+        glyphFont = new Font("Segoe MDL2 Assets", 10f);
+        letterFont = new Font("Segoe UI", 10f, FontStyle.Bold);
+        badgeFont = new Font("Segoe UI", 7.5f, FontStyle.Bold);
+        sectionFont = new Font("Segoe UI Semibold", 8f);
+        chevronFont = new Font("Segoe MDL2 Assets", 8f);
+        MinimumSize = new Size(S(640), S(400));
+        KeyPreview = true;
+
+        var w = store.Data.Window;
+        var saved = w is { Length: 5 } ? new Rectangle(w[0], w[1], w[2], w[3]) : Rectangle.Empty;
+        if (saved != Rectangle.Empty && Screen.AllScreens.Any(sc => sc.WorkingArea.IntersectsWith(saved)))
+        {
+            StartPosition = FormStartPosition.Manual;
+            Bounds = saved;
+            if (w![4] == 1) WindowState = FormWindowState.Maximized;
+        }
+        else
+        {
+            StartPosition = FormStartPosition.CenterScreen;
+            Size = new Size(S(1280), S(820));
+        }
+
+        // ---------- content area ----------
+        host = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg };
+
+        // ---------- top bar ----------
+        var top = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top, Height = S(46), BackColor = Theme.Bg,
+            ColumnCount = 5, RowCount = 1, Padding = new Padding(S(6), S(7), S(10), S(7)),
+        };
+        for (int i = 0; i < 4; i++) top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(36)));
+        top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        top.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+        back = GlyphButton("", "Back  (Alt+Left)");
+        fwd = GlyphButton("", "Forward  (Alt+Right)");
+        reload = GlyphButton("", "Reload  (F5)");
+        homeBtn = GlyphButton("", "This account's home page  (Alt+Home)");
+
+        var field = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Field, Margin = new Padding(S(6), 0, 0, 0), Padding = new Padding(S(12), S(7), S(12), 0) };
+        address = new TextBox
+        {
+            Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, BackColor = Theme.Field,
+            ForeColor = Theme.Text, Font = new Font("Segoe UI", 10f),
+        };
+        field.Controls.Add(address);
+        field.Click += (_, _) => address.Focus();
+        Ui.Round(field, S(8));
+
+        top.Controls.Add(back, 0, 0);
+        top.Controls.Add(fwd, 1, 0);
+        top.Controls.Add(reload, 2, 0);
+        top.Controls.Add(homeBtn, 3, 0);
+        top.Controls.Add(field, 4, 0);
+
+        // ---------- sidebar ----------
+        var side = new Panel { Dock = DockStyle.Left, Width = S(236), BackColor = Theme.Line, Padding = new Padding(0, 0, 1, 0) };
+        list = new SmoothList
+        {
+            Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, BackColor = Theme.Side, ForeColor = Theme.Text,
+            DrawMode = DrawMode.OwnerDrawVariable, IntegralHeight = false,
+        };
+        list.MeasureItem += (_, e) =>
+        {
+            if (e.Index < 0 || e.Index >= list.Items.Count) return;
+            e.ItemHeight = Math.Min(255, list.Items[e.Index] switch
+            {
+                HeaderRow => S(34),
+                HintRow => S(40),
+                _ => S(52),
+            });
+        };
+        var header = new Panel { Dock = DockStyle.Top, Height = S(62), BackColor = Theme.Side };
+        header.Paint += PaintHeader;
+        var menuBtn = GlyphButton("", "Settings");
+        menuBtn.Dock = DockStyle.None;
+        menuBtn.BackColor = Theme.Side;
+        menuBtn.SetBounds(S(236) - 1 - S(42), S(15), S(32), S(32));
+        menuBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        header.Controls.Add(menuBtn);
+
+        var add = Ui.FlatButton("+   Add account", Theme.Fry, Theme.Side, new Font("Segoe UI Semibold", 9.5f));
+        add.Dock = DockStyle.Bottom;
+        add.Height = S(42);
+        tips.SetToolTip(add, "Add another account (Ctrl+N). Same site as many times as you like.");
+
+        mem = new SmoothLabel
+        {
+            Dock = DockStyle.Bottom, Height = S(46), ForeColor = Theme.Sub, BackColor = Theme.Side, Font = subFont,
+            TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(S(14), 0, 0, S(6)),
+        };
+        tips.SetToolTip(mem, "Awake accounts are loaded. Asleep accounts use no memory and stay logged in.\nAds and popups are blocked before they download.");
+
+        side.Controls.Add(list);
+        side.Controls.Add(header);
+        side.Controls.Add(add);
+        side.Controls.Add(mem);
+
+        Controls.Add(host);
+        Controls.Add(top);
+        Controls.Add(side);
+
+        // ---------- events ----------
+        list.DrawItem += DrawItem;
+        list.MouseMove += (_, e) =>
+        {
+            int i = list.IndexFromPoint(e.Location);
+            if (i != hover) { InvalidateRow(hover); hover = i; InvalidateRow(hover); }
+        };
+        list.MouseLeave += (_, _) => { InvalidateRow(hover); hover = -1; };
+        list.MouseUp += ListMouseUp;
+        add.Click += (_, _) => AddAccount(Section.Get("accounts"));
+        menuBtn.Click += (_, _) => SettingsMenu().Show(menuBtn, new Point(0, menuBtn.Height));
+        back.Click += (_, _) => { if (current?.IsReady == true && current.Core.CanGoBack) current.Core.GoBack(); };
+        fwd.Click += (_, _) => { if (current?.IsReady == true && current.Core.CanGoForward) current.Core.GoForward(); };
+        reload.Click += (_, _) =>
+        {
+            if (current?.IsReady != true) return;
+            if (current.Loading) current.Core.Stop(); else current.Core.Reload();
+        };
+        homeBtn.Click += (_, _) => GoHome();
+        address.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; Go(address.Text); }
+            else if (e.KeyCode == Keys.Escape) { e.SuppressKeyPress = true; current?.View.Focus(); UpdateChrome(); }
+        };
+        address.Enter += (_, _) => BeginInvoke(address.SelectAll);
+        address.Leave += (_, _) => UpdateChrome();
+
+        RebuildList();
+        LoadIcons();
+
+        tick = new System.Windows.Forms.Timer { Interval = 2000 };
+        tick.Tick += Tick;
+        tick.Start();
+    }
+
+    Button GlyphButton(string glyph, string tip)
+    {
+        var b = Ui.FlatButton(glyph, Theme.Text, Theme.Bg, glyphFont);
+        b.Dock = DockStyle.Fill;
+        b.Margin = new Padding(0);
+        tips.SetToolTip(b, tip);
+        return b;
+    }
+
+    // =====================================================================
+    // Startup / shutdown
+    // =====================================================================
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        Native.DarkTitle(Handle);
+    }
+
+    protected override async void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        try
+        {
+            // One shared engine; every account is its own profile inside it (separate cookies,
+            // storage, saved logins), so a second X account never sees the first one.
+            env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(dataDir, "web"), new CoreWebView2EnvironmentOptions());
+        }
+        catch (WebView2RuntimeNotFoundException)
+        {
+            MessageBox.Show(this, "TommyFries needs the Microsoft Edge WebView2 Runtime, which normally ships with Windows 11.\n\nInstall it from Microsoft's WebView2 page and start TommyFries again.",
+                "TommyFries", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            Close();
+            return;
+        }
+
+        if (selftest != null) { await RunSelfTest(); return; }
+
+        var last = store.Data.Accounts.FirstOrDefault(a => a.Id == store.Data.LastAccountId) ?? store.Data.Accounts.FirstOrDefault();
+        if (last != null) ShowAccount(last); else AddAccount(Section.Get("accounts"));
+        // Inboxes marked "Keep awake" load in the background so their unread counts stay live.
+        foreach (var a in store.Data.Accounts)
+            if (a.KeepAwake && !sessions.ContainsKey(a.Id)) CreateSession(a);
+        UpdateMem();
+    }
+
+    protected override async void OnFormClosing(FormClosingEventArgs e)
+    {
+        if (!closeReady)
+        {
+            // First pass: save logins (session cookies -> lasting cookies) before the engine goes away.
+            e.Cancel = true;
+            closeReady = true;
+            tick.Stop();
+            SaveWindow();
+            var saves = sessions.Values.Where(s => s.IsReady).Select(PersistCookies).ToList();
+            await Task.WhenAny(Task.WhenAll(saves), Task.Delay(4000));
+            store.Save();
+            Close();
+            return;
+        }
+        foreach (var s in sessions.Values) { s.Dead = true; s.View.Dispose(); }
+        sessions.Clear();
+        base.OnFormClosing(e);
+    }
+
+    void SaveWindow()
+    {
+        var b = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+        store.Data.Window = new[] { b.X, b.Y, b.Width, b.Height, WindowState == FormWindowState.Maximized ? 1 : 0 };
+    }
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        if (current?.IsReady != true) return;
+        if (WindowState == FormWindowState.Minimized && current.View.Visible)
+        {
+            current.View.Visible = false;   // freeze the page while minimized
+            minimizedHide = true;
+            _ = SuspendQuiet(current);
+        }
+        else if (WindowState != FormWindowState.Minimized && minimizedHide)
+        {
+            minimizedHide = false;
+            current.View.Visible = true;
+        }
+    }
+
+    // =====================================================================
+    // Accounts: wake, sleep, unload
+    // =====================================================================
+
+    void ShowAccount(Account a)
+    {
+        if (env == null) return;
+        if (current != null && current.Account == a && !current.Dead) { UpdateChrome(); return; }
+
+        var prev = current;
+        if (!sessions.TryGetValue(a.Id, out var s)) s = CreateSession(a);
+        current = s;
+        s.HiddenSince = DateTime.MaxValue;
+        s.View.Visible = true;
+        s.View.BringToFront();
+        if (s.IsReady) try { s.Core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal; } catch { }
+        if (prev != null && prev != s) HideSession(prev);
+
+        store.Data.LastAccountId = a.Id;
+        store.Save();
+        InvalidateList();
+        UpdateChrome();
+        if (!address.Focused) s.View.Focus();
+    }
+
+    Session CreateSession(Account a)
+    {
+        var v = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Theme.Bg, Visible = false };
+        var s = new Session { Account = a, View = v };
+        sessions[a.Id] = s;
+        host.Controls.Add(v);
+        v.KeyDown += (_, e) => { if (HandleKeys(e.KeyData, fromWeb: true)) e.Handled = true; };
+        _ = InitSession(s);
+        InvalidateList();
+        return s;
+    }
+
+    async Task InitSession(Session s)
+    {
+        try
+        {
+            var o = env!.CreateCoreWebView2ControllerOptions();
+            o.ProfileName = s.Account.Id;
+            await s.View.EnsureCoreWebView2Async(env, o);
+            if (s.Dead) return;
+
+            var c = s.Core;
+            ApplyProfileSettings(c);
+            c.Settings.IsStatusBarEnabled = true;
+            c.Settings.IsZoomControlEnabled = true;
+
+            c.SourceChanged += (_, _) => { s.Account.LastUrl = c.Source; if (s == current) UpdateChrome(); };
+            c.HistoryChanged += (_, _) => { if (s == current) UpdateChrome(); };
+            c.DocumentTitleChanged += (_, _) => { ReadMailTitle(s); if (s == current) UpdateChrome(); };
+            await AttachBlocker(s.Account, c, s);
+            c.NavigationStarting += (_, _) => { s.Loading = true; if (s == current) UpdateChrome(); };
+            c.NavigationCompleted += (_, _) => { s.Loading = false; s.FirstLoad.TrySetResult(); if (s == current) UpdateChrome(); };
+            c.FaviconChanged += async (_, _) => await SaveFavicon(s);
+            c.NewWindowRequested += (_, e) => OnNewWindow(s, c, e);
+            c.ProcessFailed += (_, e) =>
+            {
+                if (e.ProcessFailedKind is CoreWebView2ProcessFailedKind.RenderProcessExited or CoreWebView2ProcessFailedKind.RenderProcessUnresponsive)
+                    try { c.Reload(); } catch { }
+            };
+
+            s.Ready.TrySetResult();
+            c.Navigate(s.Account.LastUrl ?? s.Account.HomeUrl);
+            if (s == current) { c.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal; UpdateChrome(); }
+            else HideSession(s);
+        }
+        catch (Exception ex)
+        {
+            s.Ready.TrySetException(ex);
+            if (!s.Dead && s == current)
+                MessageBox.Show(this, "Could not open this account:\n" + ex.Message, "TommyFries", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    void ApplyProfileSettings(CoreWebView2 c)
+    {
+        c.Profile.PreferredTrackingPreventionLevel = store.Data.StrictTrackers
+            ? CoreWebView2TrackingPreventionLevel.Strict
+            : CoreWebView2TrackingPreventionLevel.Balanced;
+        c.Profile.IsPasswordAutosaveEnabled = true;   // the engine's own encrypted password store, per account
+        c.Profile.IsGeneralAutofillEnabled = true;
+    }
+
+    void HideSession(Session s)
+    {
+        s.View.Visible = false;
+        s.HiddenSince = DateTime.Now;
+        if (!s.IsReady) return;
+        try { s.Core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low; } catch { }
+        if (!s.Account.KeepAwake) _ = SuspendQuiet(s);   // kept-awake inboxes keep running for live counts
+    }
+
+    // =====================================================================
+    // Ad and popup blocking
+    // =====================================================================
+
+    bool Blocking(Account a) => store.Data.BlockAds && a.BlockAds;
+
+    async Task AttachBlocker(Account owner, CoreWebView2 c, Session? s)
+    {
+        c.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All, CoreWebView2WebResourceRequestSourceKinds.All);
+        c.WebResourceRequested += (_, e) =>
+        {
+            if (!Blocking(owner)) return;
+            if (!AdBlock.IsBlocked(e.Request.Uri)) return;
+            e.Response = env!.CreateWebResourceResponse(null, 403, "Blocked by TommyFries", "");
+            adsBlocked++;
+        };
+        if (Blocking(owner))
+        {
+            try
+            {
+                string id = await c.AddScriptToExecuteOnDocumentCreatedAsync(AdBlock.CosmeticScript);
+                if (s != null) s.CosmeticId = id;
+            }
+            catch { }
+        }
+    }
+
+    /// <summary>Re-apply the ad-hiding stylesheet after a switch was flipped, then reload the page.</summary>
+    async Task RefreshBlocker(Session s)
+    {
+        if (!s.IsReady) return;
+        var c = s.Core;
+        try
+        {
+            if (s.CosmeticId != null) { c.RemoveScriptToExecuteOnDocumentCreated(s.CosmeticId); s.CosmeticId = null; }
+            if (Blocking(s.Account)) s.CosmeticId = await c.AddScriptToExecuteOnDocumentCreatedAsync(AdBlock.CosmeticScript);
+            c.Reload();
+        }
+        catch { }
+    }
+
+    /// <summary>Unread count and address from inbox titles like "Inbox (3) - me@gmail.com - Gmail".</summary>
+    void ReadMailTitle(Session s)
+    {
+        if (s.Account.Group != "email" || !s.IsReady) return;
+        var (unread, address) = MailTitle.Parse(s.Core.DocumentTitle ?? "");
+        bool changed = false;
+        if (unread is int n && n != s.Account.Unread) { s.Account.Unread = n; changed = true; }
+        if (address != null && address != s.Account.Detected) { s.Account.Detected = address; changed = true; }
+        if (!changed) return;
+        store.Save();
+        InvalidateList();
+    }
+
+    static async Task SuspendQuiet(Session s)
+    {
+        try { await s.Core.TrySuspendAsync(); } catch { }
+    }
+
+    /// <summary>Fully unload an account: page and processes go away, login stays on disk.</summary>
+    async Task Unload(Session s)
+    {
+        if (!sessions.Remove(s.Account.Id)) return;
+        if (s.IsReady) await PersistCookies(s);
+        s.Dead = true;
+        host.Controls.Remove(s.View);
+        s.View.Dispose();
+        InvalidateList();
+    }
+
+    /// <summary>
+    /// Sites that log you in only "until the browser closes" use session cookies. Give them an
+    /// expiry so the login survives closing TommyFries. The engine stores them encrypted.
+    /// </summary>
+    async Task PersistCookies(Session s)
+    {
+        if (!s.Account.NeverLogOut || !s.IsReady) return;
+        try
+        {
+            var cm = s.Core.CookieManager;
+            var all = await cm.GetCookiesAsync("");
+            var until = DateTime.Now.AddDays(399);
+            foreach (var c in all)
+            {
+                if (!c.IsSession) continue;
+                c.Expires = until;
+                cm.AddOrUpdateCookie(c);
+            }
+        }
+        catch { }
+    }
+
+    async void Tick(object? sender, EventArgs e)
+    {
+        if (tickBusy || closeReady) return;
+        tickBusy = true;
+        try
+        {
+            var now = DateTime.Now;
+            int idle = store.Data.IdleUnloadSeconds;
+            if (idle > 0)
+                foreach (var s in sessions.Values.ToList())
+                    if (s != current && !s.Account.KeepAwake && (now - s.HiddenSince).TotalSeconds >= idle)
+                        await Unload(s);
+
+            if (current?.IsReady == true && (now - lastCookieSave).TotalSeconds >= 30)
+            {
+                lastCookieSave = now;
+                await PersistCookies(current);
+                store.Save();
+            }
+            UpdateMem();
+        }
+        finally { tickBusy = false; }
+    }
+
+    void UpdateMem()
+    {
+        long bytes = 0;
+        try { using var me = Process.GetCurrentProcess(); bytes += me.PrivateMemorySize64; } catch { }
+        if (env != null)
+        {
+            try
+            {
+                foreach (var p in env.GetProcessInfos())
+                {
+                    try { using var pr = Process.GetProcessById(p.ProcessId); bytes += pr.PrivateMemorySize64; } catch { }
+                }
+            }
+            catch { }
+        }
+        int awake = sessions.Count;
+        int asleep = Math.Max(0, store.Data.Accounts.Count - awake);
+        string shield = store.Data.BlockAds
+            ? $"Blocked {adsBlocked:N0} ads  ·  {popupsBlocked:N0} popups"
+            : "Ad blocking is off";
+        string memText = $"{awake} awake  ·  {asleep} asleep  ·  {(bytes / 1048576 + 2) / 5 * 5} MB\n{shield}";
+        if (mem.Text != memText) { mem.Text = memText; memRepaints++; }
+    }
+
+    // =====================================================================
+    // Navigation
+    // =====================================================================
+
+    void Go(string t)
+    {
+        t = t.Trim();
+        if (t.Length == 0 || current?.IsReady != true) return;
+        string url;
+        if (Uri.TryCreate(t, UriKind.Absolute, out var u) && u.Scheme is "http" or "https" or "file" or "about" or "edge")
+            url = u.ToString();
+        else if (t.StartsWith("localhost", StringComparison.OrdinalIgnoreCase) && !t.Contains(' '))
+            url = "http://" + t;
+        else if (!t.Contains(' ') && t.Contains('.') && !t.EndsWith('.'))
+            url = "https://" + t;
+        else
+            url = store.Data.SearchUrl + Uri.EscapeDataString(t);
+
+        try { current.Core.Navigate(url); }
+        catch { current.Core.Navigate(store.Data.SearchUrl + Uri.EscapeDataString(t)); }
+        current.View.Focus();
+    }
+
+    void GoHome()
+    {
+        if (current?.IsReady == true) current.Core.Navigate(current.Account.HomeUrl);
+    }
+
+    void UpdateChrome()
+    {
+        // Pages fire title/history events constantly (inbox timers, live feeds). Re-assigning the same
+        // value still repaints the control, which is what flickered, so only touch what changed.
+        chromeCalls++;
+        var s = current;
+        bool ok = s?.IsReady == true;
+        bool changed = false;
+        void Set<T>(T now, T value, Action<T> apply) { if (!EqualityComparer<T>.Default.Equals(now, value)) { apply(value); changed = true; } }
+
+        Set(back.Enabled, ok && s!.Core.CanGoBack, v => back.Enabled = v);
+        Set(fwd.Enabled, ok && s!.Core.CanGoForward, v => fwd.Enabled = v);
+        Set(reload.Text, ok && s!.Loading ? "" : "", v => reload.Text = v);
+        if (!address.Focused || !address.Modified)   // never overwrite what the user is typing
+        {
+            string src = ok ? s!.Core.Source : "";
+            if (string.IsNullOrEmpty(src) || src == "about:blank") src = s?.Account.LastUrl ?? s?.Account.HomeUrl ?? "";
+            Set(address.Text, src, v => address.Text = v);
+        }
+        string title = ok ? s!.Core.DocumentTitle : "";
+        string caption = s == null ? "TommyFries"
+            : string.IsNullOrWhiteSpace(title) ? $"{s.Account.Name} — TommyFries"
+            : $"{title} — {s.Account.Name} — TommyFries";
+        Set(Text, caption, v => Text = v);
+        if (changed) chromeRepaints++;
+    }
+
+    void InvalidateList()
+    {
+        listRepaints++;
+        list.Invalidate();
+    }
+
+    void InvalidateRow(int i)
+    {
+        if (i < 0 || i >= list.Items.Count) return;
+        try { list.Invalidate(list.GetItemRectangle(i)); } catch { }
+    }
+
+    /// <summary>
+    /// Popup rules: ad-network popups and popups the page opens on its own are blocked. Sized popups
+    /// (e.g. "Sign in with Google") get a real window. Plain new-tab links open in a window for email
+    /// accounts (so the inbox stays put) and in place for everything else.
+    /// </summary>
+    async void OnNewWindow(Session s, CoreWebView2 origin, CoreWebView2NewWindowRequestedEventArgs e)
+    {
+        var f = e.WindowFeatures;
+        if (Blocking(s.Account) && (AdBlock.IsBlocked(e.Uri) || !e.IsUserInitiated))
+        {
+            e.Handled = true;          // handled with no NewWindow = nothing opens
+            popupsBlocked++;
+            UpdateMem();
+            return;
+        }
+
+        bool sized = f.HasSize || f.HasPosition;
+        if (!sized && s.Account.Group != "email")
+        {
+            e.Handled = true;
+            try { origin.Navigate(e.Uri); } catch { }
+            return;
+        }
+
+        var d = e.GetDeferral();
+        try
+        {
+            var pf = new DarkDialog("Loading…")
+            {
+                FormBorderStyle = FormBorderStyle.Sizable, MaximizeBox = true, MinimizeBox = true,
+                ShowInTaskbar = true, Icon = Icon,
+            };
+            int pw = f.HasSize ? (int)Math.Clamp(f.Width, 320u, 1600u) : 1100;
+            int ph = f.HasSize ? (int)Math.Clamp(f.Height, 240u, 1200u) : 760;
+            pf.ClientSize = new Size(Math.Min(S(pw), Width), Math.Min(S(ph), Height));
+            var pv = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.White };
+            pf.Controls.Add(pv);
+            pf.StartPosition = FormStartPosition.Manual;
+            pf.Location = new Point(Left + (Width - pf.Width) / 2, Top + (Height - pf.Height) / 2);
+            pf.Show(this);
+
+            var o = env!.CreateCoreWebView2ControllerOptions();
+            o.ProfileName = s.Account.Id;
+            await pv.EnsureCoreWebView2Async(env, o);
+            var pc = pv.CoreWebView2;
+            await AttachBlocker(s.Account, pc, null);
+            pc.WindowCloseRequested += (_, _) => pf.Close();
+            pc.DocumentTitleChanged += (_, _) => pf.Text = $"{pc.DocumentTitle} — {s.Account.Name}";
+            pc.NewWindowRequested += (_, e2) => OnNewWindow(s, pc, e2);
+            e.NewWindow = pc;
+            e.Handled = true;
+        }
+        catch { }
+        finally { d.Complete(); }
+    }
+
+    // =====================================================================
+    // Keyboard
+    // =====================================================================
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (ActiveControl is not WebView2 && HandleKeys(e.KeyData, fromWeb: false))
+        {
+            e.Handled = true;
+            e.SuppressKeyPress = true;
+            return;
+        }
+        base.OnKeyDown(e);
+    }
+
+    bool HandleKeys(Keys key, bool fromWeb)
+    {
+        switch (key)
+        {
+            case Keys.Control | Keys.L:
+            case Keys.F6:
+                address.Focus();
+                address.SelectAll();
+                return true;
+            case Keys.Control | Keys.N:
+                BeginInvoke(() => AddAccount(Section.Get("accounts")));
+                return true;
+            case Keys.Alt | Keys.Home:
+                GoHome();
+                return true;
+        }
+
+        // The page already handles these itself; only do them when focus is in our own UI.
+        if (!fromWeb && current?.IsReady == true)
+        {
+            switch (key)
+            {
+                case Keys.F5:
+                case Keys.Control | Keys.R:
+                    current.Core.Reload(); return true;
+                case Keys.Alt | Keys.Left:
+                    if (current.Core.CanGoBack) current.Core.GoBack(); return true;
+                case Keys.Alt | Keys.Right:
+                    if (current.Core.CanGoForward) current.Core.GoForward(); return true;
+            }
+        }
+
+        if ((key & Keys.Modifiers) == Keys.Control)
+        {
+            var kc = key & Keys.KeyCode;
+            if (kc >= Keys.D1 && kc <= Keys.D9)
+            {
+                int i = kc - Keys.D1;
+                var ordered = DisplayAccounts().ToList();
+                if (i < ordered.Count) ShowAccount(ordered[i]);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // =====================================================================
+    // Sidebar drawing
+    // =====================================================================
+
+    void PaintHeader(object? sender, PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        if (logo != null) g.DrawImage(logo, new Rectangle(S(14), S(15), S(32), S(32)));
+        using var f = new Font("Segoe UI", 13.5f, FontStyle.Bold);
+        TextRenderer.DrawText(g, "Tommy", f, new Point(S(52), S(16)), Theme.Fry, TextFormatFlags.NoPadding);
+        var sz = TextRenderer.MeasureText(g, "Tommy", f, Size.Empty, TextFormatFlags.NoPadding);
+        TextRenderer.DrawText(g, "Fries", f, new Point(S(52) + sz.Width, S(16)), Theme.Ketchup, TextFormatFlags.NoPadding);
+    }
+
+    void DrawItem(object? sender, DrawItemEventArgs e)
+    {
+        if (e.Index < 0 || e.Index >= list.Items.Count) return;
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+        var row = list.Items[e.Index];
+        if (row is HeaderRow hr) { DrawHeaderRow(g, e.Bounds, hr.Section, e.Index == hover); return; }
+        if (row is HintRow hint) { DrawHintRow(g, e.Bounds, hint.Section, e.Index == hover); return; }
+        var a = (Account)row;
+
+        bool sel = current?.Account == a;
+        bool loaded = sessions.ContainsKey(a.Id);
+        var r = e.Bounds;
+        var bg = sel ? Theme.Selected : e.Index == hover ? Theme.Hover : Theme.Side;
+        using (var b = new SolidBrush(bg)) g.FillRectangle(b, r);
+        if (sel) using (var b = new SolidBrush(Theme.Fry)) g.FillRectangle(b, r.X, r.Y + S(10), S(3), r.Height - S(20));
+
+        // icon: site favicon once known, else a coloured letter badge
+        var ic = new Rectangle(r.X + S(14), r.Y + (r.Height - S(26)) / 2, S(26), S(26));
+        if (icons.TryGetValue(a.Id, out var img))
+        {
+            using (var b = new SolidBrush(Color.FromArgb(46, 46, 52))) using (var p = Ui.RoundRect(ic, S(6))) g.FillPath(b, p);
+            var inner = Rectangle.Inflate(ic, -S(4), -S(4));
+            g.DrawImage(img, inner);
+        }
+        else
+        {
+            Color col;
+            try { col = ColorTranslator.FromHtml(a.Color); } catch { col = Theme.Fry; }
+            using (var b = new SolidBrush(col)) using (var p = Ui.RoundRect(ic, S(6))) g.FillPath(b, p);
+            string letter = a.Name.Length > 0 ? a.Name[..1].ToUpperInvariant() : "?";
+            TextRenderer.DrawText(g, letter, letterFont, ic, col.GetBrightness() > 0.6f ? Color.Black : Color.White,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+        }
+
+        int tx = ic.Right + S(11);
+        int tw = r.Right - tx - S(26);
+        var flags = TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
+        TextRenderer.DrawText(g, a.Name, nameFont, new Rectangle(tx, r.Y + S(9), tw, S(19)), Theme.Text, flags);
+
+        // awake / asleep dot (a ring around it = kept awake)
+        int dz = S(8);
+        var dot = new Rectangle(r.Right - S(18), r.Y + (r.Height - dz) / 2, dz, dz);
+        if (loaded) using (var b = new SolidBrush(Theme.Live)) g.FillEllipse(b, dot);
+        else using (var p = new Pen(Color.FromArgb(90, 90, 98), Math.Max(1f, k))) g.DrawEllipse(p, dot);
+        if (a.KeepAwake) using (var p = new Pen(Theme.Live, Math.Max(1f, k))) g.DrawEllipse(p, Rectangle.Inflate(dot, S(3), S(3)));
+
+        // unread badge for inboxes
+        int subRight = r.Right - S(26);
+        if (a.Group == "email" && a.Unread > 0)
+        {
+            string txt = a.Unread > 999 ? "999+" : a.Unread.ToString();
+            var ts = TextRenderer.MeasureText(g, txt, badgeFont, Size.Empty, TextFormatFlags.NoPadding);
+            int bw = Math.Max(S(20), ts.Width + S(10)), bh = S(18);
+            var br = new Rectangle(r.Right - S(28) - bw, r.Y + (r.Height - bh) / 2, bw, bh);
+            using (var b = new SolidBrush(loaded ? Theme.Ketchup : Color.FromArgb(130, 48, 44)))
+            using (var p = Ui.RoundRect(br, bh / 2)) g.FillPath(b, p);
+            TextRenderer.DrawText(g, txt, badgeFont, br, Color.White,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            subRight = br.Left - S(6);
+        }
+        string sub = a.Group == "email" && !string.IsNullOrEmpty(a.Detected) ? a.Detected! : a.Site;
+        TextRenderer.DrawText(g, sub, subFont, new Rectangle(tx, r.Y + S(28), Math.Max(0, subRight - tx), S(16)), Theme.Sub, flags);
+    }
+
+    void DrawHeaderRow(Graphics g, Rectangle r, Section sec, bool hot)
+    {
+        using (var b = new SolidBrush(Theme.Side)) g.FillRectangle(b, r);
+        bool collapsed = store.Data.Collapsed.Contains(sec.Id);
+        var mine = store.Data.Accounts.Where(a => a.Group == sec.Id).ToList();
+        TextRenderer.DrawText(g, collapsed ? "\uE76C" : "\uE70D", chevronFont, new Rectangle(r.X + S(12), r.Y, S(16), r.Height), Theme.Sub,
+            TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter | TextFormatFlags.NoPadding);
+        string title = sec.Title + "  " + mine.Count;
+        int unread = mine.Sum(a => a.Unread);
+        if (sec.Id == "email" && unread > 0) title += $"  ·  {unread:N0} unread";
+        TextRenderer.DrawText(g, title, sectionFont, new Rectangle(r.X + S(32), r.Y, r.Width - S(72), r.Height), hot ? Theme.Text : Theme.Sub,
+            TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+        var plus = PlusRect(r);
+        if (hot) using (var b = new SolidBrush(Theme.Hover)) using (var p = Ui.RoundRect(plus, S(6))) g.FillPath(b, p);
+        TextRenderer.DrawText(g, "\uE710", chevronFont, plus, Theme.Fry, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+    }
+
+    Rectangle PlusRect(Rectangle r) => new(r.Right - S(40), r.Y + (r.Height - S(26)) / 2, S(26), S(26));
+
+    void DrawHintRow(Graphics g, Rectangle r, Section sec, bool hot)
+    {
+        using (var b = new SolidBrush(hot ? Theme.Hover : Theme.Side)) g.FillRectangle(b, r);
+        var box = Rectangle.Inflate(new Rectangle(r.X + S(12), r.Y + S(4), r.Width - S(24), r.Height - S(8)), 0, 0);
+        using (var p = new Pen(Theme.Line, Math.Max(1f, k)) { DashStyle = DashStyle.Dash })
+        using (var path = Ui.RoundRect(box, S(6))) g.DrawPath(p, path);
+        string text = sec.Id == "email" ? "+  Add Gmail, Yahoo or GuerrillaMail" : "+  " + sec.AddLabel;
+        TextRenderer.DrawText(g, text, subFont, box, hot ? Theme.Fry : Theme.Sub,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+    }
+
+    /// <summary>Accounts in the order the sidebar shows them (section by section).</summary>
+    IEnumerable<Account> DisplayAccounts() =>
+        Section.All.SelectMany(sec => store.Data.Accounts.Where(a => a.Group == sec.Id || (sec == Section.All[0] && Section.All.All(x => x.Id != a.Group))));
+
+    void RebuildList()
+    {
+        list.BeginUpdate();
+        list.Items.Clear();
+        foreach (var sec in Section.All)
+        {
+            list.Items.Add(new HeaderRow(sec));
+            if (store.Data.Collapsed.Contains(sec.Id)) continue;
+            var mine = DisplayAccounts().Where(a => Section.Get(a.Group) == sec).ToList();
+            foreach (var a in mine) list.Items.Add(a);
+            if (mine.Count == 0) list.Items.Add(new HintRow(sec));
+        }
+        list.EndUpdate();
+        InvalidateList();
+    }
+
+    void LoadIcons()
+    {
+        foreach (var a in store.Data.Accounts)
+        {
+            string p = Path.Combine(iconDir, a.Id + ".png");
+            if (!File.Exists(p)) continue;
+            try
+            {
+                using var fs = File.OpenRead(p);
+                using var im = Image.FromStream(fs);
+                icons[a.Id] = new Bitmap(im);
+            }
+            catch { }
+        }
+    }
+
+    async Task SaveFavicon(Session s)
+    {
+        try
+        {
+            // Only keep the icon of the account's own site, not of sites it links out to.
+            if (!Uri.TryCreate(s.Core.Source, UriKind.Absolute, out var u)) return;
+            string site = s.Account.Site;
+            if (!(u.Host == site || u.Host.EndsWith("." + site))) return;
+
+            using var st = await s.Core.GetFaviconAsync(CoreWebView2FaviconImageFormat.Png);
+            if (st == null) return;
+            using var im = Image.FromStream(st);
+            var bmp = new Bitmap(im);
+            if (icons.Remove(s.Account.Id, out var old)) old.Dispose();
+            icons[s.Account.Id] = bmp;
+            bmp.Save(Path.Combine(iconDir, s.Account.Id + ".png"), ImageFormat.Png);
+            InvalidateList();
+        }
+        catch { }
+    }
+
+    // =====================================================================
+    // Menus and account management
+    // =====================================================================
+
+    void ListMouseUp(object? sender, MouseEventArgs e)
+    {
+        int i = list.IndexFromPoint(e.Location);
+        if (i < 0 || i >= list.Items.Count) return;
+        switch (list.Items[i])
+        {
+            case HeaderRow h when e.Button == MouseButtons.Left:
+                if (PlusRect(list.GetItemRectangle(i)).Contains(e.Location)) { AddAccount(h.Section); return; }
+                if (!store.Data.Collapsed.Remove(h.Section.Id)) store.Data.Collapsed.Add(h.Section.Id);
+                store.Save();
+                RebuildList();
+                break;
+            case HintRow hint when e.Button == MouseButtons.Left:
+                AddAccount(hint.Section);
+                break;
+            case Account a when e.Button == MouseButtons.Left:
+                ShowAccount(a);
+                break;
+            case Account a when e.Button == MouseButtons.Right:
+                AccountMenu(a).Show(list, e.Location);
+                break;
+        }
+    }
+
+    ContextMenuStrip AccountMenu(Account a)
+    {
+        var m = Ui.Menu();
+        var peers = store.Data.Accounts.Where(x => Section.Get(x.Group) == Section.Get(a.Group)).ToList();
+        int idx = peers.IndexOf(a);
+
+        m.Items.Add("Open", null, (_, _) => ShowAccount(a));
+        m.Items.Add("Rename…", null, (_, _) =>
+        {
+            var n = Ui.Prompt(this, "Rename account", "Name", a.Name);
+            if (string.IsNullOrWhiteSpace(n)) return;
+            a.Name = n.Trim();
+            store.Save(); InvalidateList(); UpdateChrome();
+        });
+        m.Items.Add("Change home page…", null, (_, _) =>
+        {
+            var u = Ui.Prompt(this, "Home page", "Address this account opens on", a.HomeUrl);
+            if (string.IsNullOrWhiteSpace(u)) return;
+            a.HomeUrl = Store.NormalizeUrl(u);
+            store.Save(); InvalidateList();
+        });
+        var nlo = new ToolStripMenuItem("Never log out") { Checked = a.NeverLogOut, CheckOnClick = true };
+        nlo.CheckedChanged += (_, _) => { a.NeverLogOut = nlo.Checked; store.Save(); };
+        m.Items.Add(nlo);
+        var awake = new ToolStripMenuItem(a.Group == "email" ? "Keep awake (live unread count)" : "Keep awake (never sleep)")
+            { Checked = a.KeepAwake, CheckOnClick = true };
+        awake.CheckedChanged += (_, _) =>
+        {
+            a.KeepAwake = awake.Checked;
+            store.Save();
+            if (a.KeepAwake && !sessions.ContainsKey(a.Id)) CreateSession(a);
+            else if (!a.KeepAwake && sessions.TryGetValue(a.Id, out var ks) && ks != current) HideSession(ks);
+            InvalidateList();
+            UpdateMem();
+        };
+        m.Items.Add(awake);
+        var ads = new ToolStripMenuItem("Block ads and popups here") { Checked = a.BlockAds, CheckOnClick = true, Enabled = store.Data.BlockAds };
+        ads.CheckedChanged += async (_, _) =>
+        {
+            a.BlockAds = ads.Checked;
+            store.Save();
+            if (sessions.TryGetValue(a.Id, out var bs)) await RefreshBlocker(bs);
+        };
+        m.Items.Add(ads);
+        m.Items.Add(new ToolStripSeparator());
+        m.Items.Add("Move up", null, (_, _) => MoveAccount(a, -1)).Enabled = idx > 0;
+        m.Items.Add("Move down", null, (_, _) => MoveAccount(a, +1)).Enabled = idx < peers.Count - 1;
+        foreach (var other in Section.All.Where(x => x != Section.Get(a.Group)))
+            m.Items.Add($"Move to {char.ToUpper(other.Title[0])}{other.Title[1..].ToLower()}", null, (_, _) =>
+            {
+                a.Group = other.Id;
+                store.Data.Collapsed.Remove(other.Id);
+                store.Save();
+                RebuildList();
+            });
+        m.Items.Add(new ToolStripSeparator());
+        m.Items.Add("Log out (clear this account's data)", null, async (_, _) => await LogOut(a));
+        m.Items.Add("Remove account", null, async (_, _) => await RemoveAccount(a)).ForeColor = Theme.Ketchup;
+        return m;
+    }
+
+    ContextMenuStrip SettingsMenu()
+    {
+        var m = Ui.Menu();
+
+        var strict = new ToolStripMenuItem("Strict tracker blocking (faster pages)") { Checked = store.Data.StrictTrackers, CheckOnClick = true };
+        strict.CheckedChanged += (_, _) =>
+        {
+            store.Data.StrictTrackers = strict.Checked;
+            store.Save();
+            foreach (var s in sessions.Values) if (s.IsReady) try { ApplyProfileSettings(s.Core); } catch { }
+        };
+        m.Items.Add(strict);
+
+        var block = new ToolStripMenuItem($"Block ads and popups  ({AdBlock.Count:N0} ad networks)") { Checked = store.Data.BlockAds, CheckOnClick = true };
+        block.CheckedChanged += async (_, _) =>
+        {
+            store.Data.BlockAds = block.Checked;
+            store.Save();
+            UpdateMem();
+            foreach (var s in sessions.Values.ToList()) await RefreshBlocker(s);
+        };
+        m.Items.Add(block);
+        m.Items.Add("Edit my extra blocklist…", null, (_, _) =>
+        {
+            try { Process.Start(new ProcessStartInfo(Path.Combine(dataDir, "blocklist.txt")) { UseShellExecute = true }); } catch { }
+        });
+
+        var sleep = new ToolStripMenuItem("Put hidden accounts to sleep after");
+        foreach (var (label, sec) in new[] { ("5 seconds", 5), ("20 seconds", 20), ("1 minute", 60), ("5 minutes", 300), ("Never", 0) })
+        {
+            var it = new ToolStripMenuItem(label) { Checked = store.Data.IdleUnloadSeconds == sec };
+            it.Click += (_, _) => { store.Data.IdleUnloadSeconds = sec; store.Save(); };
+            sleep.DropDownItems.Add(it);
+        }
+        m.Items.Add(sleep);
+        m.Items.Add("Put hidden accounts to sleep now", null, async (_, _) =>
+        {
+            foreach (var s in sessions.Values.ToList()) if (s != current) await Unload(s);
+            UpdateMem();
+        });
+        m.Items.Add(new ToolStripSeparator());
+        m.Items.Add("Create desktop && Start Menu shortcuts", null, (_, _) => CreateShortcuts());
+        m.Items.Add("Open data folder", null, (_, _) => Process.Start("explorer.exe", dataDir));
+        m.Items.Add("Keyboard shortcuts", null, (_, _) => MessageBox.Show(this,
+            "Ctrl+1 … Ctrl+9    switch to account 1–9\n" +
+            "Ctrl+N    add account   (the + on a section adds to that section)\n" +
+            "Ctrl+L / F6    address bar\n" +
+            "F5 / Ctrl+R    reload\n" +
+            "Alt+Left / Alt+Right    back / forward\n" +
+            "Alt+Home    account home page\n" +
+            "F12    developer tools\n\n" +
+            "Right-click an account to rename, reorder, keep awake, move it between\nAccounts and Email, switch ad blocking, log out or remove it.",
+            "TommyFries shortcuts", MessageBoxButtons.OK, MessageBoxIcon.Information));
+        m.Items.Add("About TommyFries", null, (_, _) => ShowAbout());
+        return m;
+    }
+
+    static string AppVersion =>
+        Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0]
+        ?? Application.ProductVersion;
+
+    void ShowAbout()
+    {
+        string engine = "";
+        try { engine = CoreWebView2Environment.GetAvailableBrowserVersionString(); } catch { }
+        MessageBox.Show(this,
+            $"TommyFries {AppVersion}\n" +
+            "A light browser where every account has its own sealed login.\n\n" +
+            $"Browser engine: Microsoft Edge WebView2 {engine}\n" +
+            $"Your data: {dataDir}\n" +
+            (DataLocation.IsPortable(dataDir) ? "(portable mode: data is kept next to TommyFries.exe)\n" : "") +
+            $"Ad blocker: {AdBlock.Count:N0} ad networks",
+            "About TommyFries", MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+
+    static void MakeShortcut(string path)
+    {
+        var shellType = Type.GetTypeFromProgID("WScript.Shell") ?? throw new InvalidOperationException("Windows Script Host is not available.");
+        dynamic shell = Activator.CreateInstance(shellType)!;
+        dynamic lnk = shell.CreateShortcut(path);
+        lnk.TargetPath = Application.ExecutablePath;
+        lnk.WorkingDirectory = Path.GetDirectoryName(Application.ExecutablePath);
+        lnk.IconLocation = Application.ExecutablePath + ",0";
+        lnk.Description = "TommyFries - light multi-account browser";
+        lnk.Save();
+    }
+
+    /// <summary>Puts TommyFries on the desktop and in the Start Menu (no installer needed).</summary>
+    void CreateShortcuts()
+    {
+        var made = new List<string>();
+        try
+        {
+            foreach (var folder in new[] { Environment.SpecialFolder.DesktopDirectory, Environment.SpecialFolder.Programs })
+            {
+                string path = Path.Combine(Environment.GetFolderPath(folder), "TommyFries.lnk");
+                MakeShortcut(path);
+                made.Add(path);
+            }
+            MessageBox.Show(this, "Shortcuts created:\n\n" + string.Join("\n", made), "TommyFries", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "Could not create shortcuts:\n" + ex.Message, "TommyFries", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    void AddAccount(Section section)
+    {
+        using var dlg = new AddAccountDialog(section, store.Data.Accounts);
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        var a = new Account
+        {
+            Id = Store.NewId(),
+            Name = dlg.AccountName,
+            HomeUrl = dlg.Url,
+            Color = Theme.Palette[store.Data.Accounts.Count % Theme.Palette.Length],
+            Group = section.Id,
+        };
+        store.Data.Accounts.Add(a);
+        store.Data.Collapsed.Remove(section.Id);
+        store.Save();
+        RebuildList();
+        ShowAccount(a);
+    }
+
+    void MoveAccount(Account a, int d)
+    {
+        // swap with the neighbour in the same section
+        var L = store.Data.Accounts;
+        var peers = L.Where(x => Section.Get(x.Group) == Section.Get(a.Group)).ToList();
+        int pi = peers.IndexOf(a), pj = pi + d;
+        if (pi < 0 || pj < 0 || pj >= peers.Count) return;
+        int i = L.IndexOf(a), j = L.IndexOf(peers[pj]);
+        (L[i], L[j]) = (L[j], L[i]);
+        store.Save();
+        RebuildList();
+    }
+
+    async Task LogOut(Account a)
+    {
+        if (MessageBox.Show(this,
+                $"Log out of \"{a.Name}\"?\n\nThis clears only this account's cookies, saved passwords and site data. Your other accounts are not touched.",
+                "TommyFries", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+        ShowAccount(a);
+        if (!sessions.TryGetValue(a.Id, out var s)) return;
+        try
+        {
+            await s.Ready.Task;
+            await s.Core.Profile.ClearBrowsingDataAsync();
+            s.Core.Navigate(a.HomeUrl);
+        }
+        catch { }
+    }
+
+    async Task RemoveAccount(Account a)
+    {
+        if (MessageBox.Show(this,
+                $"Remove \"{a.Name}\"?\n\nIts login and site data are deleted from this PC. This cannot be undone.",
+                "TommyFries", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+
+        if (!sessions.TryGetValue(a.Id, out var s)) s = CreateSession(a);
+        try { await s.Ready.Task; s.Core.Profile.Delete(); } catch { }
+
+        sessions.Remove(a.Id);
+        s.Dead = true;
+        host.Controls.Remove(s.View);
+        s.View.Dispose();
+
+        var before = DisplayAccounts().ToList();
+        int idx = before.IndexOf(a);
+        store.Data.Accounts.Remove(a);
+        RebuildList();
+        if (icons.Remove(a.Id, out var img)) img.Dispose();
+        try { File.Delete(Path.Combine(iconDir, a.Id + ".png")); } catch { }
+        store.Save();
+
+        if (current == s)
+        {
+            current = null;
+            var after = DisplayAccounts().ToList();
+            if (after.Count > 0) ShowAccount(after[Math.Clamp(idx, 0, after.Count - 1)]);
+            else UpdateChrome();
+        }
+        InvalidateList();
+        UpdateMem();
+    }
+
+    // =====================================================================
+    // Self-test (no UI interaction): isolation, sleep/unload, logins surviving a restart
+    // =====================================================================
+
+    async Task RunSelfTest()
+    {
+        var log = new List<string>();
+        try
+        {
+            store.Data.IdleUnloadSeconds = 3;
+            var A = store.Data.Accounts[0];
+            var B = store.Data.Accounts[1];
+
+            async Task<string> Open(Account x)
+            {
+                ShowAccount(x);
+                var s = sessions[x.Id];
+                await s.FirstLoad.Task.WaitAsync(TimeSpan.FromSeconds(45));
+                return await s.Core.ExecuteScriptAsync("document.cookie");
+            }
+
+            if (selftest == "idle")
+            {
+                // Sit on a busy page for 20 s and count what the UI repaints while nobody touches it.
+                A.HomeUrl = A.LastUrl = Environment.GetEnvironmentVariable("TF_IDLE_URL") ?? "https://www.guerrillamail.com/";
+                A.Group = "email";
+                RebuildList();
+                ShowAccount(A);
+                await sessions[A.Id].FirstLoad.Task.WaitAsync(TimeSpan.FromSeconds(45));
+                await Task.Delay(3000);
+                int titles = 0;
+                sessions[A.Id].Core.DocumentTitleChanged += (_, _) => titles++;
+                chromeCalls = chromeRepaints = listRepaints = memRepaints = 0;
+                await Task.Delay(20000);
+                log.Add($"INFO idle 20 s on {A.HomeUrl}: title events={titles}, chrome updates={chromeCalls}, " +
+                        $"chrome actually changed={chromeRepaints}, full sidebar repaints={listRepaints}, footer repaints={memRepaints}");
+                log.Add(chromeRepaints <= 2 && listRepaints <= 2 ? "PASS UI stays still on an idle page" : "FAIL UI keeps repainting on an idle page");
+                File.WriteAllLines(outFile!, log);
+                Close();
+                return;
+            }
+            if (selftest == "shortcut")
+            {
+                string lnkPath = Path.Combine(dataDir, "TommyFries-test.lnk");
+                try { MakeShortcut(lnkPath); } catch (Exception ex) { log.Add("FAIL shortcut: " + ex.Message); }
+                log.Add(File.Exists(lnkPath) ? $"PASS shortcut created ({new FileInfo(lnkPath).Length} bytes)" : "FAIL no shortcut file");
+                log.Add($"INFO version {AppVersion}, data dir {dataDir}");
+                File.WriteAllLines(outFile!, log);
+                Close();
+                return;
+            }
+            if (selftest == "load")
+            {
+                // Only reads the account list (copied from a real install): what the sidebar shows.
+                foreach (var row in list.Items)
+                    log.Add(row switch
+                    {
+                        HeaderRow h => "ROW header " + h.Section.Title,
+                        HintRow h => "ROW hint " + h.Section.AddLabel,
+                        Account a => $"ROW account \"{a.Name}\" group={a.Group} home={a.HomeUrl} last={a.LastUrl} blockAds={a.BlockAds} icon={icons.ContainsKey(a.Id)}",
+                        _ => "ROW ?",
+                    });
+                File.WriteAllLines(outFile!, log);
+                Close();
+                return;
+            }
+            if (selftest == "write")
+            {
+                await Open(A);
+                await sessions[A.Id].Core.ExecuteScriptAsync(
+                    "document.cookie='tfp=1; max-age=9999999; path=/'; document.cookie='tfs=1; path=/'; 1");
+                log.Add("INFO A cookies after login-like set: " + await sessions[A.Id].Core.ExecuteScriptAsync("document.cookie"));
+                var cb = await Open(B);
+                log.Add(cb.Contains("tf") ? "FAIL isolation: B sees " + cb : "PASS isolation: account B cannot see account A's cookies " + cb);
+                var bc = sessions[B.Id].Core;
+                int ab = adsBlocked;
+                await bc.ExecuteScriptAsync("fetch('https://example.com/?ok=1',{mode:'no-cors'}).catch(()=>{}); 1");
+                await Task.Delay(1500);
+                log.Add(adsBlocked == ab ? "PASS normal request allowed" : "FAIL normal request was blocked");
+                await bc.ExecuteScriptAsync("fetch('https://securepubads.g.doubleclick.net/tag/js/gpt.js',{mode:'no-cors'}).catch(()=>{}); fetch('https://cdn.taboola.com/libtrc/x/loader.js',{mode:'no-cors'}).catch(()=>{}); 1");
+                await Task.Delay(1500);
+                log.Add(adsBlocked >= ab + 2 ? $"PASS ad requests blocked ({adsBlocked - ab} of 2)" : $"FAIL ad requests not blocked ({adsBlocked - ab} of 2)");
+                int pb = popupsBlocked, forms = Application.OpenForms.Count;
+                var got = await bc.ExecuteScriptAsync("String(window.open('https://example.org/') === null)");
+                await Task.Delay(1500);
+                log.Add((got == "\"true\"" || popupsBlocked > pb) && Application.OpenForms.Count == forms
+                    ? $"PASS popup the page opened by itself was blocked (page got null: {got}, TommyFries counted {popupsBlocked - pb})"
+                    : $"FAIL popup not blocked (page got {got}, counted {popupsBlocked - pb}, windows {forms}->{Application.OpenForms.Count})");
+                foreach (var (title, want, addr) in new (string, int?, string?)[]
+                {
+                    ("Inbox (3) - me.test@gmail.com - Gmail", 3, "me.test@gmail.com"),
+                    ("Inbox - me.test@gmail.com - Gmail", 0, "me.test@gmail.com"),
+                    ("(1,204 unread) - Yahoo Mail", 1204, null),
+                    ("Re: hello - me.test@gmail.com - Gmail", null, "me.test@gmail.com"),
+                })
+                {
+                    var (u, ad) = MailTitle.Parse(title);
+                    log.Add(u == want && ad == addr ? $"PASS title \"{title}\" -> {u?.ToString() ?? "no change"}" : $"FAIL title \"{title}\" -> {u}, {ad}");
+                }
+                UpdateMem();
+                log.Add("INFO right after switching: " + mem.Text.Replace('\n', ' '));
+                log.Add("INFO processes: " + string.Join(", ", env!.GetProcessInfos().Select(p =>
+                {
+                    try { using var pr = Process.GetProcessById(p.ProcessId); return $"{p.Kind}:{pr.WorkingSet64 / 1048576}/{pr.PrivateMemorySize64 / 1048576}MB"; }
+                    catch { return p.Kind + ":gone"; }
+                })));
+                await Task.Delay(9000);
+                log.Add(sessions.ContainsKey(A.Id) ? "FAIL hidden account A still loaded" : "PASS hidden account A unloaded from memory");
+                UpdateMem();
+                log.Add("INFO after sleep: " + mem.Text.Replace('\n', ' '));
+                log.Add("INFO processes: " + string.Join(", ", env!.GetProcessInfos().Select(p =>
+                {
+                    try { using var pr = Process.GetProcessById(p.ProcessId); return $"{p.Kind}:{pr.WorkingSet64 / 1048576}/{pr.PrivateMemorySize64 / 1048576}MB"; }
+                    catch { return p.Kind + ":gone"; }
+                })));
+            }
+            else
+            {
+                var ca = await Open(A);
+                log.Add(ca.Contains("tfp=1") ? "PASS lasting cookie survived closing the browser" : "FAIL lasting cookie lost: " + ca);
+                log.Add(ca.Contains("tfs=1") ? "PASS session-only cookie survived closing the browser (never log out)" : "FAIL session cookie lost: " + ca);
+                var cb = await Open(B);
+                log.Add(cb.Contains("tf") ? "FAIL isolation after restart: " + cb : "PASS isolation still holds after restart");
+            }
+        }
+        catch (Exception ex) { log.Add("FAIL exception: " + ex); }
+        File.WriteAllLines(outFile!, log);
+        Close();
+    }
+}

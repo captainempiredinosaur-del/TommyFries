@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>TommyFries</AssemblyName>
+    <RootNamespace>TommyFries</RootNamespace>
+    <ApplicationIcon>fries.ico</ApplicationIcon>
+    <ApplicationHighDpiMode>SystemAware</ApplicationHighDpiMode>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <TieredPGO>true</TieredPGO>
+    <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
+    <Product>TommyFries</Product>
+    <Version>1.2.0</Version>
+    <AssemblyTitle>TommyFries</AssemblyTitle>
+    <Description>TommyFries - a light multi-account browser</Description>
+    <Company>TommyFries</Company>
+    <Copyright>TommyFries 2026</Copyright>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4402.50" />
+    <EmbeddedResource Include="fries.png" LogicalName="fries.png" />
+  </ItemGroup>
+
+</Project>
