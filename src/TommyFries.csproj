@@ -15,7 +15,7 @@
     <TieredPGO>true</TieredPGO>
     <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
     <Product>TommyFries</Product>
-    <Version>1.3.0</Version>
+    <Version>1.4.0</Version>
     <AssemblyTitle>TommyFries</AssemblyTitle>
     <Description>TommyFries - a light multi-account browser</Description>
     <Company>TommyFries</Company>

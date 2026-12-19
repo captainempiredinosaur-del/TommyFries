@@ -41,6 +41,38 @@ public sealed class AppData
     public List<string> Collapsed { get; set; } = new();
     public string SearchUrl { get; set; } = "https://duckduckgo.com/?q=";
     public int[]? Window { get; set; }
+    public ProxyInfo Proxy { get; set; } = new();
+    public WarrantData Warrant { get; set; } = new();
+}
+
+/// <summary>One proxy for the whole browser (the engine takes it at start-up).</summary>
+public sealed class ProxyInfo
+{
+    public bool Enabled { get; set; }
+    public string Type { get; set; } = "http";      // http, https, socks5, socks4
+    public string Host { get; set; } = "";
+    public int Port { get; set; } = 8080;
+
+    public static readonly string[] Types = { "http", "https", "socks5", "socks4" };
+
+    /// <summary>Host names and IP addresses only: nothing that could smuggle extra engine switches in.</summary>
+    public static bool ValidHost(string h) =>
+        h.Length is > 0 and < 254 && h.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or ':' or '[' or ']');
+
+    [JsonIgnore] public bool Usable => Enabled && Types.Contains(Type) && ValidHost(Host) && Port is > 0 and < 65536;
+    [JsonIgnore] public string Address => $"{Type}://{Host}:{Port}";
+
+    /// <summary>Engine switches: route everything through the proxy, and stop WebRTC from going around it.</summary>
+    public string BrowserArgs() => Usable
+        ? $"--proxy-server={Address} --force-webrtc-ip-handling-policy=disable_non_proxied_udp"
+        : "";
+}
+
+/// <summary>Search Warrant: one sealed cookie jar shared by all of its tabs.</summary>
+public sealed class WarrantData
+{
+    public List<Account> Tabs { get; set; } = new();
+    public string? ActiveTabId { get; set; }
 }
 
 public sealed class Store

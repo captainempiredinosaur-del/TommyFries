@@ -20,10 +20,11 @@ sealed class Session
     public bool Loading;
     public bool Dead;
     public string? CosmeticId;
+    public string Profile { get; init; } = "";   // engine profile = own cookie jar (account id, or the Search Warrant's)
     public CoreWebView2 Core => View.CoreWebView2;
 }
 
-sealed class MainForm : Form
+sealed partial class MainForm : Form
 {
     readonly string dataDir, iconDir;
     readonly Store store;
@@ -40,7 +41,9 @@ sealed class MainForm : Form
     readonly TextBox address;
     readonly Panel host;
     readonly Label mem;
-    readonly Button back, fwd, reload, homeBtn;
+    readonly Button back, fwd, reload, homeBtn, gear;
+    string activeProxy = "";          // proxy the engine was started with ("" = none)
+    string? restartWith;              // set when closing should start TommyFries again
     readonly ToolTip tips = new();
     readonly System.Windows.Forms.Timer tick;
     readonly Font nameFont, subFont, glyphFont, letterFont, badgeFont, sectionFont, chevronFont;
@@ -60,6 +63,12 @@ sealed class MainForm : Form
         this.selftest = selftest;
         this.outFile = outFile;
         store = new Store(dataDir, selftest != null && selftest != "load");
+        if (selftest is "proxy" or "proxy2")
+        {
+            // A local stand-in proxy, so the test proves traffic goes through it without using the internet.
+            fake = new FakeProxy(selftest == "proxy2" ? store.Data.Proxy.Port : 0);
+            store.Data.Proxy = new ProxyInfo { Enabled = true, Type = "http", Host = "127.0.0.1", Port = fake.Port };
+        }
         iconDir = Path.Combine(dataDir, "icons");
         Directory.CreateDirectory(iconDir);
         AdBlock.Load(dataDir);
@@ -156,12 +165,12 @@ sealed class MainForm : Form
         };
         var header = new Panel { Dock = DockStyle.Top, Height = S(62), BackColor = Theme.Side };
         header.Paint += PaintHeader;
-        var menuBtn = GlyphButton("", "Settings");
-        menuBtn.Dock = DockStyle.None;
-        menuBtn.BackColor = Theme.Side;
-        menuBtn.SetBounds(S(236) - 1 - S(42), S(15), S(32), S(32));
-        menuBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-        header.Controls.Add(menuBtn);
+        // Settings gear sits right after the TommyFries title.
+        gear = GlyphButton("", "Settings");
+        gear.Dock = DockStyle.None;
+        gear.BackColor = Theme.Side;
+        gear.SetBounds(TitleRight() + S(4), S(15), S(32), S(32));
+        header.Controls.Add(gear);
 
         var add = Ui.FlatButton("+   Add account", Theme.Fry, Theme.Side, new Font("Segoe UI Semibold", 9.5f));
         add.Dock = DockStyle.Bottom;
@@ -184,6 +193,11 @@ sealed class MainForm : Form
         Controls.Add(top);
         Controls.Add(side);
 
+        // Search Warrant: button above the sections, tab strip between the toolbar and the page.
+        BuildWarrant(side, list);
+        Controls.Add(tabStrip);
+        Controls.SetChildIndex(tabStrip, 1);
+
         // ---------- events ----------
         list.DrawItem += DrawItem;
         list.MouseMove += (_, e) =>
@@ -198,7 +212,7 @@ sealed class MainForm : Form
         list.KeyDown += (_, e) => { if (e.KeyCode == Keys.Escape && dragging) { CancelDrag(); e.Handled = true; } };
         list.Overlay += DrawDragOverlay;
         add.Click += (_, _) => AddAccount(Section.Get("accounts"));
-        menuBtn.Click += (_, _) => SettingsMenu().Show(menuBtn, new Point(0, menuBtn.Height));
+        gear.Click += (_, _) => SettingsMenu().Show(gear, new Point(0, gear.Height));
         back.Click += (_, _) => { if (current?.IsReady == true && current.Core.CanGoBack) current.Core.GoBack(); };
         fwd.Click += (_, _) => { if (current?.IsReady == true && current.Core.CanGoForward) current.Core.GoForward(); };
         reload.Click += (_, _) =>
@@ -249,7 +263,11 @@ sealed class MainForm : Form
         {
             // One shared engine; every account is its own profile inside it (separate cookies,
             // storage, saved logins), so a second X account never sees the first one.
-            env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(dataDir, "web"), new CoreWebView2EnvironmentOptions());
+            // The proxy is an engine start-up switch, so it applies to every account and changes need a restart.
+            activeProxy = store.Data.Proxy.Usable ? store.Data.Proxy.Address : "";
+            var opts = new CoreWebView2EnvironmentOptions { AdditionalBrowserArguments = store.Data.Proxy.BrowserArgs() };
+            env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(dataDir, "web"), opts);
+            UpdateGear();
         }
         catch (WebView2RuntimeNotFoundException)
         {
@@ -260,9 +278,14 @@ sealed class MainForm : Form
         }
 
         if (selftest != null) { await RunSelfTest(); return; }
+        OpenStartPage();
+    }
 
+    void OpenStartPage()
+    {
         var last = store.Data.Accounts.FirstOrDefault(a => a.Id == store.Data.LastAccountId) ?? store.Data.Accounts.FirstOrDefault();
-        if (last != null) ShowAccount(last); else AddAccount(Section.Get("accounts"));
+        if (store.Data.LastAccountId == WarrantProfile && Tabs.Count > 0) OpenWarrant();
+        else if (last != null) ShowAccount(last); else AddAccount(Section.Get("accounts"));
         // Inboxes marked "Keep awake" load in the background so their unread counts stay live.
         foreach (var a in store.Data.Accounts)
             if (a.KeepAwake && !sessions.ContainsKey(a.Id)) CreateSession(a);
@@ -287,6 +310,43 @@ sealed class MainForm : Form
         foreach (var s in sessions.Values) { s.Dead = true; s.View.Dispose(); }
         sessions.Clear();
         base.OnFormClosing(e);
+        if (restartWith != null)
+            // The new copy waits for this one (and its engine) to be fully gone before it starts the engine.
+            try { Process.Start(new ProcessStartInfo(Application.ExecutablePath, $"--after {Environment.ProcessId} {restartWith}".TrimEnd()) { UseShellExecute = false }); } catch { }
+    }
+
+    /// <summary>Close (saving logins as usual) and start again, e.g. to switch the proxy.</summary>
+    void RestartApp(string args = "")
+    {
+        restartWith = args;
+        Close();
+    }
+
+    int TitleRight()
+    {
+        using var f = new Font("Segoe UI", 13.5f, FontStyle.Bold);
+        return S(52) + TextRenderer.MeasureText("TommyFries", f, Size.Empty, TextFormatFlags.NoPadding).Width;
+    }
+
+    void UpdateGear()
+    {
+        bool on = activeProxy.Length > 0;
+        gear.ForeColor = on ? Theme.Fry : Theme.Text;
+        tips.SetToolTip(gear, on ? "Settings  ·  proxy on: " + activeProxy : "Settings");
+    }
+
+    void ShowProxy()
+    {
+        using var d = new ProxyDialog(store.Data.Proxy, activeProxy.Length > 0);
+        if (d.ShowDialog(this) != DialogResult.OK) return;
+        store.Data.Proxy = d.Result;
+        store.Save();
+        string want = d.Result.Usable ? d.Result.Address : "";
+        if (want == activeProxy) return;
+        string what = want.Length > 0 ? "turn the proxy on (" + want + ")" : "turn the proxy off";
+        if (MessageBox.Show(this, $"Restart TommyFries now to {what}?\n\nYour accounts stay logged in and your tabs come back.",
+                "Proxy", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+            RestartApp();
     }
 
     void SaveWindow()
@@ -330,9 +390,11 @@ sealed class MainForm : Form
         if (s.IsReady) try { s.Core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal; } catch { }
         if (prev != null && prev != s) HideSession(prev);
 
-        store.Data.LastAccountId = a.Id;
+        if (IsTab(a)) { store.Data.Warrant.ActiveTabId = a.Id; store.Data.LastAccountId = WarrantProfile; }
+        else store.Data.LastAccountId = a.Id;
         store.Save();
         InvalidateList();
+        UpdateWarrantUi();
         UpdateChrome();
         if (!address.Focused) s.View.Focus();
     }
@@ -340,7 +402,7 @@ sealed class MainForm : Form
     Session CreateSession(Account a)
     {
         var v = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Theme.Bg, Visible = false };
-        var s = new Session { Account = a, View = v };
+        var s = new Session { Account = a, View = v, Profile = IsTab(a) ? WarrantProfile : a.Id };
         sessions[a.Id] = s;
         host.Controls.Add(v);
         v.KeyDown += (_, e) => { if (HandleKeys(e.KeyData, fromWeb: true)) e.Handled = true; };
@@ -354,7 +416,7 @@ sealed class MainForm : Form
         try
         {
             var o = env!.CreateCoreWebView2ControllerOptions();
-            o.ProfileName = s.Account.Id;
+            o.ProfileName = s.Profile;
             await s.View.EnsureCoreWebView2Async(env, o);
             if (s.Dead) return;
 
@@ -365,7 +427,7 @@ sealed class MainForm : Form
 
             c.SourceChanged += (_, _) => { s.Account.LastUrl = c.Source; if (s == current) UpdateChrome(); };
             c.HistoryChanged += (_, _) => { if (s == current) UpdateChrome(); };
-            c.DocumentTitleChanged += (_, _) => { ReadMailTitle(s); if (s == current) UpdateChrome(); };
+            c.DocumentTitleChanged += (_, _) => { ReadMailTitle(s); if (IsTab(s.Account)) tabStrip.Invalidate(); if (s == current) UpdateChrome(); };
             await AttachBlocker(s.Account, c, s);
             c.NavigationStarting += (_, _) => { s.Loading = true; if (s == current) UpdateChrome(); };
             c.NavigationCompleted += (_, _) => { s.Loading = false; s.FirstLoad.TrySetResult(); if (s == current) UpdateChrome(); };
@@ -490,12 +552,17 @@ sealed class MainForm : Form
             var cm = s.Core.CookieManager;
             var all = await cm.GetCookiesAsync("");
             var until = DateTime.Now.AddDays(399);
+            int changed = 0;
             foreach (var c in all)
             {
                 if (!c.IsSession) continue;
                 c.Expires = until;
                 cm.AddOrUpdateCookie(c);
+                changed++;
             }
+            // AddOrUpdateCookie returns before the engine has stored anything. One more round trip makes sure
+            // it has, so a login made just before closing is not lost when the window goes away.
+            if (changed > 0) await cm.GetCookiesAsync("");
         }
         catch { }
     }
@@ -510,7 +577,7 @@ sealed class MainForm : Form
             int idle = store.Data.IdleUnloadSeconds;
             if (idle > 0)
                 foreach (var s in sessions.Values.ToList())
-                    if (s != current && !s.Account.KeepAwake && (now - s.HiddenSince).TotalSeconds >= idle)
+                    if (s != current && !s.Account.KeepAwake && !(WarrantOpen && IsTab(s.Account)) && (now - s.HiddenSince).TotalSeconds >= idle)
                         await Unload(s);
 
             if (current?.IsReady == true && (now - lastCookieSave).TotalSeconds >= 30)
@@ -539,11 +606,12 @@ sealed class MainForm : Form
             }
             catch { }
         }
-        int awake = sessions.Count;
+        int awake = sessions.Values.Count(x => !IsTab(x.Account));
         int asleep = Math.Max(0, store.Data.Accounts.Count - awake);
         string shield = store.Data.BlockAds
             ? $"Blocked {adsBlocked:N0} ads  ·  {popupsBlocked:N0} popups"
             : "Ad blocking is off";
+        if (activeProxy.Length > 0) shield = "Proxy on  ·  " + shield;
         string memText = $"{awake} awake  ·  {asleep} asleep  ·  {(bytes / 1048576 + 2) / 5 * 5} MB\n{shield}";
         if (mem.Text != memText) { mem.Text = memText; memRepaints++; }
     }
@@ -632,6 +700,12 @@ sealed class MainForm : Form
         }
 
         bool sized = f.HasSize || f.HasPosition;
+        if (!sized && IsTab(s.Account))
+        {
+            e.Handled = true;              // Search Warrant: links that want a new window get a new tab
+            NewTab(e.Uri, s.Account);
+            return;
+        }
         if (!sized && !Section.IsMail(s.Account))
         {
             e.Handled = true;
@@ -657,7 +731,7 @@ sealed class MainForm : Form
             pf.Show(this);
 
             var o = env!.CreateCoreWebView2ControllerOptions();
-            o.ProfileName = s.Account.Id;
+            o.ProfileName = s.Profile;
             await pv.EnsureCoreWebView2Async(env, o);
             var pc = pv.CoreWebView2;
             await AttachBlocker(s.Account, pc, null);
@@ -700,6 +774,24 @@ sealed class MainForm : Form
                 return true;
             case Keys.Alt | Keys.Home:
                 GoHome();
+                return true;
+            case Keys.Control | Keys.T:
+                BeginInvoke(() => NewTab());
+                return true;
+            case Keys.Control | Keys.W:
+                if (!WarrantOpen) return false;
+                var closing = current!.Account;
+                BeginInvoke(async () => await CloseTab(closing));
+                return true;
+            case Keys.Control | Keys.Tab:
+            case Keys.Control | Keys.PageDown:
+                if (!WarrantOpen) return false;
+                BeginInvoke(() => CycleTab(1));
+                return true;
+            case Keys.Control | Keys.Shift | Keys.Tab:
+            case Keys.Control | Keys.PageUp:
+                if (!WarrantOpen) return false;
+                BeginInvoke(() => CycleTab(-1));
                 return true;
         }
 
@@ -896,6 +988,17 @@ sealed class MainForm : Form
         {
             // Only keep the icon of the account's own site, not of sites it links out to.
             if (!Uri.TryCreate(s.Core.Source, UriKind.Absolute, out var u)) return;
+            if (IsTab(s.Account))
+            {
+                // Tab icons follow whatever page the tab is on and are only kept in memory.
+                using var ts = await s.Core.GetFaviconAsync(CoreWebView2FaviconImageFormat.Png);
+                if (ts == null) return;
+                using var ti = Image.FromStream(ts);
+                if (icons.Remove(s.Account.Id, out var oldTab)) oldTab.Dispose();
+                icons[s.Account.Id] = new Bitmap(ti);
+                tabStrip.Invalidate();
+                return;
+            }
             string site = s.Account.Site;
             if (!(u.Host == site || u.Host.EndsWith("." + site))) return;
 
@@ -1012,6 +1115,8 @@ sealed class MainForm : Form
     ContextMenuStrip SettingsMenu()
     {
         var m = Ui.Menu();
+        m.Items.Add(activeProxy.Length > 0 ? "Proxy…   (on: " + activeProxy + ")" : "Proxy…", null, (_, _) => ShowProxy());
+        m.Items.Add(new ToolStripSeparator());
         m.Items.Add("New section…", null, (_, _) => NewSection());
         m.Items.Add(new ToolStripSeparator());
 
@@ -1492,6 +1597,11 @@ sealed class MainForm : Form
                 log.Add($"INFO version {AppVersion}, data dir {dataDir}");
                 File.WriteAllLines(outFile!, log);
                 Close();
+                return;
+            }
+            if (selftest is "proxy" or "proxy2" or "proxyui" or "warrant" or "warrant2")
+            {
+                await SelfTest14(log, A);
                 return;
             }
             if (selftest == "sections")

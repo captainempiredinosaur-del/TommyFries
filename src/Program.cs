@@ -11,6 +11,13 @@ static class Program
         string dataDir = DataLocation.Resolve();
         string? selftest = null, outFile = null;
 
+        // TommyFries.exe --after <pid> [...]   started by a restart: wait until the old copy and its engine are gone
+        if (args.Length >= 2 && args[0] == "--after" && int.TryParse(args[1], out int oldPid))
+        {
+            args = args[2..];
+            WaitForOldCopy(oldPid, args.Length >= 3 && args[0] == "--selftest" ? args[2] : dataDir);
+        }
+
         // TommyFries.exe --where <file>   writes the data folder it would use, then exits
         if (args.Length >= 2 && args[0] == "--where")
         {
@@ -27,6 +34,24 @@ static class Program
         }
 
         Application.Run(new MainForm(dataDir, selftest, outFile));
+    }
+
+    /// <summary>
+    /// The engine only takes switches such as the proxy when it starts, and it refuses to start twice on one
+    /// data folder, so a restart waits for the old process and for the engine's lock file to be released.
+    /// </summary>
+    static void WaitForOldCopy(int pid, string dataDir)
+    {
+        try { using var old = System.Diagnostics.Process.GetProcessById(pid); old.WaitForExit(20000); } catch { }
+        string lockFile = Path.Combine(dataDir, "web", "EBWebView", "lockfile");
+        var until = DateTime.Now.AddSeconds(15);
+        while (DateTime.Now < until)
+        {
+            if (!File.Exists(lockFile)) return;
+            try { using var f = new FileStream(lockFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None); return; }
+            catch (IOException) { Thread.Sleep(200); }
+            catch { return; }
+        }
     }
 }
 
