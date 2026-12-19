@@ -1767,7 +1767,7 @@ sealed partial class MainForm : Form
                 await Task.Delay(1500);
                 log.Add(adsBlocked == ab ? "PASS normal request allowed" : "FAIL normal request was blocked");
                 await bc.ExecuteScriptAsync("fetch('https://securepubads.g.doubleclick.net/tag/js/gpt.js',{mode:'no-cors'}).catch(()=>{}); fetch('https://cdn.taboola.com/libtrc/x/loader.js',{mode:'no-cors'}).catch(()=>{}); 1");
-                await Task.Delay(1500);
+                for (int w = 0; w < 60 && adsBlocked < ab + 2; w++) await Task.Delay(100);   // wait for the result, not a fixed time (a cold start flaked at 1.5 s)
                 log.Add(adsBlocked >= ab + 2 ? $"PASS ad requests blocked ({adsBlocked - ab} of 2)" : $"FAIL ad requests not blocked ({adsBlocked - ab} of 2)");
                 int pb = popupsBlocked, forms = Application.OpenForms.Count;
                 var got = await bc.ExecuteScriptAsync("String(window.open('https://example.org/') === null)");
