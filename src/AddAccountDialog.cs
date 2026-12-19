@@ -9,6 +9,10 @@ sealed class AddAccountDialog : DarkDialog
     public string AccountName => name.Text.Trim();
     public string Url => Store.NormalizeUrl(url.Text);
 
+    /// <summary>First page to open (a sign-up form) when a sign-up template was picked and its address kept.</summary>
+    public string? StartUrl => pickedUrl != null && url.Text == pickedUrl && Section.SignupStart.TryGetValue(pickedUrl, out var s) ? s : null;
+    string? pickedUrl;
+
     public AddAccountDialog(Section section, List<Account> existing) : base(section.AddLabel)
     {
         this.existing = existing;
@@ -69,10 +73,12 @@ sealed class AddAccountDialog : DarkDialog
         chip.BackColor = Theme.Fry;
         chip.ForeColor = Color.Black;
         url.Text = presetUrl;
+        pickedUrl = presetUrl;
 
         string site = new Uri(presetUrl).Host.Replace("www.", "");
         int n = existing.Count(a => a.Site == site);
-        name.Text = n == 0 ? presetName : $"{presetName} {n + 1}";
+        string baseName = Section.PresetAccountName(presetName);
+        name.Text = n == 0 ? baseName : $"{baseName} {n + 1}";
         name.Focus();
         name.SelectAll();
     }

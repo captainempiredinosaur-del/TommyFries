@@ -1241,11 +1241,17 @@ sealed partial class MainForm : Form
     {
         using var dlg = new AddAccountDialog(section, store.Data.Accounts);
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        CreateAccount(section, dlg.AccountName, dlg.Url, dlg.StartUrl);
+    }
+
+    Account CreateAccount(Section section, string name, string home, string? start)
+    {
         var a = new Account
         {
             Id = Store.NewId(),
-            Name = dlg.AccountName,
-            HomeUrl = dlg.Url,
+            Name = name,
+            HomeUrl = home,
+            LastUrl = start,   // a sign-up template opens its sign-up form first
             Color = Theme.Palette[store.Data.Accounts.Count % Theme.Palette.Length],
             Group = section.Id,
         };
@@ -1254,6 +1260,7 @@ sealed partial class MainForm : Form
         store.Save();
         RebuildList();
         ShowAccount(a);
+        return a;
     }
 
     // =====================================================================
@@ -1611,6 +1618,11 @@ sealed partial class MainForm : Form
                 log.Add($"INFO version {AppVersion}, data dir {dataDir}");
                 File.WriteAllLines(outFile!, log);
                 Close();
+                return;
+            }
+            if (selftest == "tiktok")
+            {
+                await SelfTest16(log);
                 return;
             }
             if (selftest is "mcp" or "mcpui")

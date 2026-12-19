@@ -18,6 +18,7 @@ sealed record Section(string Id, string Title, string AddLabel, string Hint, (st
                 ("Discord", "https://discord.com/app"),
                 ("Reddit", "https://www.reddit.com/"),
                 ("Twitch", "https://www.twitch.tv/"),
+                ("TikTok (sign up)", "https://www.tiktok.com/"),
             }),
         new("email", "EMAIL", "Add email",
             "Each inbox is sealed off from the others,\nso you can keep as many Gmail or Yahoo logins as you need.",
@@ -30,6 +31,17 @@ sealed record Section(string Id, string Title, string AddLabel, string Hint, (st
                 ("Proton Mail", "https://mail.proton.me/"),
             }),
     };
+
+    /// <summary>
+    /// Sign-up templates: the account's home stays the site itself, but its first page is the sign-up form.
+    /// The chip says "(sign up)"; the account is just named after the site.
+    /// </summary>
+    public static readonly Dictionary<string, string> SignupStart = new()
+    {
+        ["https://www.tiktok.com/"] = "https://www.tiktok.com/signup",
+    };
+
+    public static string PresetAccountName(string chip) => chip.Replace(" (sign up)", "");
 
     /// <summary>Every section in sidebar order. Set by <see cref="Load"/> from the saved list.</summary>
     public static Section[] All { get; private set; } = BuiltIn;
