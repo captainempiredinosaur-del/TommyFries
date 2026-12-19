@@ -1162,12 +1162,14 @@ sealed partial class MainForm : Form
         m.Items.Add("Keyboard shortcuts", null, (_, _) => MessageBox.Show(this,
             "Ctrl+1 … Ctrl+9    switch to account 1–9\n" +
             "Ctrl+N    add account   (the + on a section adds to that section)\n" +
+            "Ctrl+T    new Search Warrant tab\n" +
+            "Ctrl+W / Ctrl+Tab    close / switch Search Warrant tabs\n" +
             "Ctrl+L / F6    address bar\n" +
             "F5 / Ctrl+R    reload\n" +
             "Alt+Left / Alt+Right    back / forward\n" +
             "Alt+Home    account home page\n" +
             "F12    developer tools\n\n" +
-            "Right-click an account to rename, reorder, keep awake, move it between\nAccounts and Email, switch ad blocking, log out or remove it.",
+            "Right-click an account to rename, reorder, keep awake, move it to another\nsection, switch ad blocking, log out or remove it.",
             "TommyFries shortcuts", MessageBoxButtons.OK, MessageBoxIcon.Information));
         m.Items.Add("About TommyFries", null, (_, _) => ShowAbout());
         return m;

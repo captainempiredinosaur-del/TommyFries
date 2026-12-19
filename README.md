@@ -15,17 +15,19 @@ Every account in the sidebar has its own sealed login, so you can keep as many X
 - **Sleeping accounts use no memory.** Only the account on screen is loaded. Hidden ones freeze, then unload completely, and stay logged in. The footer shows awake/asleep counts and memory use.
 - **Never log out.** Logins survive closing and reopening the browser.
 - **Sort accounts your way.** Make your own sections (Art, Alts, Work…), then drag accounts between and within them. Right-click a section header to rename, move or delete it; deleting one never logs anything out.
+- **Search Warrant.** The 🔍 button above the sections opens tabbed browsing with a cookie jar of its own, sealed off from all your accounts. `Ctrl+T` new tab, `Ctrl+W` close, `Ctrl+Tab` switch; tabs come back after a restart.
+- **Proxy.** The ⚙ next to the title → *Proxy…*: HTTP, HTTPS, SOCKS5 or SOCKS4, with a Test button that shows the IP address sites will see. WebRTC is kept on the proxy too. Applies to every account after a quick restart (proxies with a username and password aren't supported yet).
 - **ACCOUNTS and EMAIL sections.** One-click Gmail, Yahoo Mail, GuerrillaMail, Outlook and Proton Mail, with unread-count badges. "Keep awake" keeps an inbox live in the background.
 - **Built-in ad and popup blocker.** Ad, tracker and popunder networks are blocked before they download. Add your own domains, or switch blocking off for a single account.
 - **Small and light.** Uses the Microsoft Edge WebView2 engine that already ships with Windows.
 
-Keyboard: `Ctrl+1…9` switch account · `Ctrl+N` add account · `Ctrl+L` address bar · `F5` reload · `Alt+←/→` back/forward · `F12` developer tools.
+Keyboard: `Ctrl+1…9` switch account · `Ctrl+N` add account · `Ctrl+T` Search Warrant tab · `Ctrl+L` address bar · `F5` reload · `Alt+←/→` back/forward · `F12` developer tools.
 
 ## Install (Windows)
 
 1. Download `TommyFries-x.y.z-win-x64.zip` from [Releases](https://github.com/captainempiredinosaur-del/TommyFries/releases/latest) and unzip it anywhere.
 2. Run `TommyFries.exe`. No .NET install needed: it is built in.
-3. Optional: **…** menu → *Create desktop & Start Menu shortcuts*.
+3. Optional: **⚙** (next to the title) → *Create desktop & Start Menu shortcuts*.
 
 Needs Windows 10/11 (64-bit) with the Microsoft Edge WebView2 Runtime (already part of Windows 11).
 
@@ -38,7 +40,7 @@ The exe isn't code-signed, so Windows SmartScreen may say *"Windows protected yo
 - **Debian, Ubuntu, Mint, Pop!_OS:** download `tommyfries_1.2.0_all.deb` from the [1.2.0 release](https://github.com/captainempiredinosaur-del/TommyFries/releases/tag/v1.2.0), then double-click it or run `sudo apt install ./tommyfries_*_all.deb`.
 - **Fedora, Arch, openSUSE and others:** download `TommyFries-1.2.0-linux.tar.gz` from the same release, install GTK 3 + WebKitGTK for Python (`sudo dnf install python3-gobject gtk3 webkit2gtk4.1` / `sudo pacman -S python-gobject gtk3 webkit2gtk-4.1`), unpack it and run `./install.sh`.
 
-Needs WebKitGTK 2.40 or newer. The Linux version is still 1.2.0 (no custom sections yet). Data lives in `~/.local/share/tommyfries`. Differences from Windows: no built-in password saving (use a password manager), and blocked ads aren't counted in the footer (blocked popups are).
+Needs WebKitGTK 2.40 or newer. The Linux version is still 1.2.0 (no custom sections, proxy or Search Warrant yet). Data lives in `~/.local/share/tommyfries`. Differences from Windows: no built-in password saving (use a password manager), and blocked ads aren't counted in the footer (blocked popups are).
 
 ## Your data (Windows)
 
