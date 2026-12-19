@@ -138,6 +138,14 @@ sealed partial class MainForm
         m.Items.Add("Close all tabs", null, async (_, _) => await CloseAllTabs());
         m.Items.Add(new ToolStripSeparator());
         m.Items.Add("Clear Search Warrant cookies and data…", null, async (_, _) => await ClearWarrant());
+        var ai = new ToolStripMenuItem("Let AI use Search Warrant (MCP)") { Checked = store.Data.Mcp.Allowed.Contains(WarrantProfile), CheckOnClick = true };
+        ai.CheckedChanged += (_, _) =>
+        {
+            store.Data.Mcp.Allowed.Remove(WarrantProfile);
+            if (ai.Checked) store.Data.Mcp.Allowed.Add(WarrantProfile);
+            store.Save();
+        };
+        m.Items.Add(ai);
         return m;
     }
 

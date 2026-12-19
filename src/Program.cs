@@ -15,7 +15,21 @@ static class Program
         if (args.Length >= 2 && args[0] == "--after" && int.TryParse(args[1], out int oldPid))
         {
             args = args[2..];
-            WaitForOldCopy(oldPid, args.Length >= 3 && args[0] == "--selftest" ? args[2] : dataDir);
+            WaitForOldCopy(oldPid, args.Length >= 3 && args[0] == "--selftest" ? args[2] : args.Length >= 2 && args[0] == "--data" ? Path.GetFullPath(args[1]) : dataDir);
+        }
+
+        // TommyFries.exe --mcp [dataDir]   the connector an AI app starts: relays MCP between stdio and the open window
+        if (args.Length >= 1 && args[0] == "--mcp")
+        {
+            Environment.Exit(McpConnector.Run(args.Length >= 2 ? Path.GetFullPath(args[1]) : dataDir));
+            return;
+        }
+
+        // TommyFries.exe --data <dir>   run normally on a given data folder (used when the connector opens the window)
+        if (args.Length >= 2 && args[0] == "--data")
+        {
+            dataDir = Path.GetFullPath(args[1]);
+            args = args[2..];
         }
 
         // TommyFries.exe --where <file>   writes the data folder it would use, then exits

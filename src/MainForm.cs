@@ -268,6 +268,7 @@ sealed partial class MainForm : Form
             var opts = new CoreWebView2EnvironmentOptions { AdditionalBrowserArguments = store.Data.Proxy.BrowserArgs() };
             env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(dataDir, "web"), opts);
             UpdateGear();
+            StartMcp();   // the AI connector's pipe (tools refuse to work until the user turns AI control on)
         }
         catch (WebView2RuntimeNotFoundException)
         {
@@ -318,7 +319,7 @@ sealed partial class MainForm : Form
     /// <summary>Close (saving logins as usual) and start again, e.g. to switch the proxy.</summary>
     void RestartApp(string args = "")
     {
-        restartWith = args;
+        restartWith = args.Length > 0 ? args : $"--data \"{dataDir}\"";   // come back on the same data folder
         Close();
     }
 
@@ -612,6 +613,8 @@ sealed partial class MainForm : Form
             ? $"Blocked {adsBlocked:N0} ads  ·  {popupsBlocked:N0} popups"
             : "Ad blocking is off";
         if (activeProxy.Length > 0) shield = "Proxy on  ·  " + shield;
+        if ((DateTime.Now - aiAt).TotalSeconds < 6) shield = "AI: " + aiLast;           // what the AI just did
+        else if (store.Data.Mcp.Enabled && mcp?.Connections > 0) shield = "AI connected  ·  " + shield;
         string memText = $"{awake} awake  ·  {asleep} asleep  ·  {(bytes / 1048576 + 2) / 5 * 5} MB\n{shield}";
         if (mem.Text != memText) { mem.Text = memText; memRepaints++; }
     }
@@ -1069,6 +1072,14 @@ sealed partial class MainForm : Form
             a.HomeUrl = Store.NormalizeUrl(u);
             store.Save(); InvalidateList();
         });
+        var ai = new ToolStripMenuItem("Let AI use this account (MCP)") { Checked = store.Data.Mcp.Allowed.Contains(a.Id), CheckOnClick = true };
+        ai.CheckedChanged += (_, _) =>
+        {
+            store.Data.Mcp.Allowed.Remove(a.Id);
+            if (ai.Checked) store.Data.Mcp.Allowed.Add(a.Id);
+            store.Save();
+        };
+        m.Items.Add(ai);
         var nlo = new ToolStripMenuItem("Never log out") { Checked = a.NeverLogOut, CheckOnClick = true };
         nlo.CheckedChanged += (_, _) => { a.NeverLogOut = nlo.Checked; store.Save(); };
         m.Items.Add(nlo);
@@ -1116,6 +1127,7 @@ sealed partial class MainForm : Form
     {
         var m = Ui.Menu();
         m.Items.Add(activeProxy.Length > 0 ? "Proxy…   (on: " + activeProxy + ")" : "Proxy…", null, (_, _) => ShowProxy());
+        m.Items.Add(store.Data.Mcp.Enabled ? "AI control (MCP)…   (on)" : "AI control (MCP)…", null, (_, _) => ShowMcp());
         m.Items.Add(new ToolStripSeparator());
         m.Items.Add("New section…", null, (_, _) => NewSection());
         m.Items.Add(new ToolStripSeparator());
@@ -1599,6 +1611,11 @@ sealed partial class MainForm : Form
                 log.Add($"INFO version {AppVersion}, data dir {dataDir}");
                 File.WriteAllLines(outFile!, log);
                 Close();
+                return;
+            }
+            if (selftest is "mcp" or "mcpui")
+            {
+                await SelfTest15(log, A, B);
                 return;
             }
             if (selftest is "proxy" or "proxy2" or "proxyui" or "warrant" or "warrant2")

@@ -43,6 +43,14 @@ public sealed class AppData
     public int[]? Window { get; set; }
     public ProxyInfo Proxy { get; set; } = new();
     public WarrantData Warrant { get; set; } = new();
+    public McpSettings Mcp { get; set; } = new();
+}
+
+/// <summary>AI control over MCP: off until the user turns it on, and only for the accounts they tick.</summary>
+public sealed class McpSettings
+{
+    public bool Enabled { get; set; }
+    public List<string> Allowed { get; set; } = new() { "search-warrant" };   // account ids, or "search-warrant"
 }
 
 /// <summary>One proxy for the whole browser (the engine takes it at start-up).</summary>
