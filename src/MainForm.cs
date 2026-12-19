@@ -195,6 +195,7 @@ sealed partial class MainForm : Form
 
         // Search Warrant: button above the sections, tab strip between the toolbar and the page.
         BuildWarrant(side, list);
+        BuildClaw(side, list);
         Controls.Add(tabStrip);
         Controls.SetChildIndex(tabStrip, 1);
 
@@ -301,10 +302,10 @@ sealed partial class MainForm : Form
             e.Cancel = true;
             closeReady = true;
             tick.Stop();
-            SaveWindow();
+            if (selftest != "clawprobe") SaveWindow();
             var saves = sessions.Values.Where(s => s.IsReady).Select(PersistCookies).ToList();
             await Task.WhenAny(Task.WhenAll(saves), Task.Delay(4000));
-            store.Save();
+            if (selftest != "clawprobe") store.Save();
             Close();
             return;
         }
@@ -380,6 +381,7 @@ sealed partial class MainForm : Form
     void ShowAccount(Account a)
     {
         if (env == null) return;
+        CloseClaw();
         if (current != null && current.Account == a && !current.Dead) { UpdateChrome(); return; }
 
         var prev = current;
@@ -667,7 +669,7 @@ sealed partial class MainForm : Form
             Set(address.Text, src, v => address.Text = v);
         }
         string title = ok ? s!.Core.DocumentTitle : "";
-        string caption = s == null ? "TommyFries"
+        string caption = s == null ? (clawOpen ? "Mail Claw — TommyFries" : "TommyFries")
             : string.IsNullOrWhiteSpace(title) ? $"{s.Account.Name} — TommyFries"
             : $"{title} — {s.Account.Name} — TommyFries";
         Set(Text, caption, v => Text = v);
@@ -1618,6 +1620,11 @@ sealed partial class MainForm : Form
                 log.Add($"INFO version {AppVersion}, data dir {dataDir}");
                 File.WriteAllLines(outFile!, log);
                 Close();
+                return;
+            }
+            if (selftest is "claw" or "clawprobe")
+            {
+                await SelfTest17(log);
                 return;
             }
             if (selftest == "tiktok")

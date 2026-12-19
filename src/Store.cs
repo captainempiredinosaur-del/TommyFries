@@ -44,6 +44,15 @@ public sealed class AppData
     public ProxyInfo Proxy { get; set; } = new();
     public WarrantData Warrant { get; set; } = new();
     public McpSettings Mcp { get; set; } = new();
+    public ClawData Claw { get; set; } = new();
+}
+
+/// <summary>Mail Claw: remembered addresses and view state. It never stores email text and never changes accounts.</summary>
+public sealed class ClawData
+{
+    public Dictionary<string, string> Addresses { get; set; } = new();   // account id -> email address seen in its inbox
+    public List<string> Collapsed { get; set; } = new();
+    public string Search { get; set; } = "";
 }
 
 /// <summary>AI control over MCP: off until the user turns it on, and only for the accounts they tick.</summary>
