@@ -29,6 +29,7 @@ sealed record Section(string Id, string Title, string AddLabel, string Hint, (st
                 ("GuerrillaMail", "https://www.guerrillamail.com/"),
                 ("Outlook", "https://outlook.live.com/mail/"),
                 ("Proton Mail", "https://mail.proton.me/"),
+                ("Drifturr Mail", "https://drifturrmail.com/"),
             }),
     };
 

@@ -1622,6 +1622,11 @@ sealed partial class MainForm : Form
                 Close();
                 return;
             }
+            if (selftest == "drifturr")
+            {
+                await SelfTest18(log);
+                return;
+            }
             if (selftest is "claw" or "clawprobe")
             {
                 await SelfTest17(log);
