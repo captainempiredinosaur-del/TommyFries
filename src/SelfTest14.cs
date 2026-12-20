@@ -14,12 +14,18 @@ sealed partial class MainForm
         async Task<Session> Loaded(Account x)
         {
             var s = sessions[x.Id];
+            Step("engine for " + x.Name);
             await s.Ready.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            Step("first load of " + x.Name + " (" + (x.LastUrl ?? x.HomeUrl) + ")");
             await s.FirstLoad.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            Step("after loading " + x.Name);
             return s;
         }
-        async Task<string> Cookies(Session s) =>
-            string.Join(";", (await s.Core.CookieManager.GetCookiesAsync("https://example.com/")).Select(c => c.Name + "=" + c.Value));
+        async Task<string> Cookies(Session s)
+        {
+            Step("reading cookies");
+            return string.Join(";", (await s.Core.CookieManager.GetCookiesAsync("https://example.com/")).Select(c => c.Name + "=" + c.Value));
+        }
         void SetCookie(Session s, string name)
         {
             var cm = s.Core.CookieManager;

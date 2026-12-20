@@ -29,6 +29,10 @@ sealed partial class MainForm : Form
     readonly string dataDir, iconDir;
     readonly Store store;
     readonly string? selftest, outFile;
+    System.Threading.Timer? watchdog;
+    /// <summary>What a self-test is waiting on right now (shown by the watchdog). Set with <see cref="Step"/>.</summary>
+    volatile string selftestStep = "";
+    void Step(string what) => selftestStep = what;
     CoreWebView2Environment? env;
 
     readonly Dictionary<string, Session> sessions = new();
@@ -547,13 +551,24 @@ sealed partial class MainForm : Form
     /// Sites that log you in only "until the browser closes" use session cookies. Give them an
     /// expiry so the login survives closing TommyFries. The engine stores them encrypted.
     /// </summary>
+    /// <summary>
+    /// The longest a cookie request to the engine may take. If the engine stalls one, sleeping, closing tabs and the
+    /// background tick must still carry on (an unbounded wait here once left the tick "busy" for good).
+    /// </summary>
+    static readonly TimeSpan CookieTimeout = TimeSpan.FromSeconds(8);
+    /// <summary>Self-test hook: makes cookie requests never answer, like a stalled engine.</summary>
+    bool simulateCookieStall;
+
+    Task<List<CoreWebView2Cookie>> Cookies(CoreWebView2CookieManager cm) =>
+        (simulateCookieStall ? new TaskCompletionSource<List<CoreWebView2Cookie>>().Task : cm.GetCookiesAsync("")).WaitAsync(CookieTimeout);
+
     async Task PersistCookies(Session s)
     {
         if (!s.Account.NeverLogOut || !s.IsReady) return;
         try
         {
             var cm = s.Core.CookieManager;
-            var all = await cm.GetCookiesAsync("");
+            var all = await Cookies(cm);
             var until = DateTime.Now.AddDays(399);
             int changed = 0;
             foreach (var c in all)
@@ -565,7 +580,7 @@ sealed partial class MainForm : Form
             }
             // AddOrUpdateCookie returns before the engine has stored anything. One more round trip makes sure
             // it has, so a login made just before closing is not lost when the window goes away.
-            if (changed > 0) await cm.GetCookiesAsync("");
+            if (changed > 0) await Cookies(cm);
         }
         catch { }
     }
@@ -1595,6 +1610,19 @@ sealed partial class MainForm : Form
     async Task RunSelfTest()
     {
         var log = new List<string>();
+        // Watchdog on a thread-pool timer, so it fires even if the UI thread is stuck: writes what the test has so far
+        // plus a FAIL line naming the last step, then exits. A hang becomes a clear failure instead of a missing file.
+        int limit = int.TryParse(Environment.GetEnvironmentVariable("TF_WATCHDOG"), out var dogSecs) && dogSecs > 0 ? dogSecs
+            : selftest is "clawprobe" or "drifturrshape" ? 600 : 150;
+        watchdog = new System.Threading.Timer(_ =>
+        {
+            string[] got = Array.Empty<string>();
+            for (int i = 0; i < 5; i++) { try { got = log.ToArray(); break; } catch { Thread.Sleep(50); } }
+            string last = got.LastOrDefault(l => l.StartsWith("PASS") || l.StartsWith("FAIL") || l.StartsWith("WARN") || l.StartsWith("INFO")) ?? "(nothing yet)";
+            var lines = got.Append($"FAIL watchdog: the test did not finish in {limit} s. It was stuck after: {last}").Append("INFO step: " + selftestStep);
+            try { File.WriteAllLines(outFile!, lines); } catch { }
+            Environment.Exit(3);
+        }, null, limit * 1000, Timeout.Infinite);
         try
         {
             if (selftest is "write" or "read" or "idle") store.Data.IdleUnloadSeconds = 3;   // only the tests that check sleeping
@@ -1603,9 +1631,11 @@ sealed partial class MainForm : Form
 
             async Task<string> Open(Account x)
             {
+                Step("opening " + x.Name);
                 ShowAccount(x);
                 var s = sessions[x.Id];
                 await s.FirstLoad.Task.WaitAsync(TimeSpan.FromSeconds(45));
+                Step("reading cookies of " + x.Name);
                 return await s.Core.ExecuteScriptAsync("document.cookie");
             }
 
@@ -1638,6 +1668,40 @@ sealed partial class MainForm : Form
                 File.WriteAllLines(outFile!, log);
                 Close();
                 return;
+            }
+            if (selftest == "stall")   // a stalled engine must not freeze sleeping, closing or the tick
+            {
+                await Open(A);
+                await Open(B);
+                simulateCookieStall = true;
+                var sa = sessions[A.Id];
+                var t0 = DateTime.Now;
+                Step("unloading A with cookies stalled");
+                var unload = Unload(sa);
+                bool done = await Task.WhenAny(unload, Task.Delay(20000)) == unload;
+                double secs = (DateTime.Now - t0).TotalSeconds;
+                log.Add(done && secs < 12 && !sessions.ContainsKey(A.Id) && sa.Dead
+                    ? $"PASS unloading finishes even when the engine stalls cookie requests ({secs:F1} s)" : $"FAIL unload stuck ({secs:F1} s, done {done})");
+                Step("tick with cookies stalled");
+                t0 = DateTime.Now;
+                lastCookieSave = DateTime.MinValue;       // make this tick save the current account's cookies
+                Tick(null, EventArgs.Empty);              // ...which stalls: the tick must still come back
+                while (tickBusy && (DateTime.Now - t0).TotalSeconds < 20) await Task.Delay(100);
+                secs = (DateTime.Now - t0).TotalSeconds;
+                log.Add(!tickBusy && secs > 5 && secs < 12 ? $"PASS the background tick carries on after a stalled cookie request ({secs:F1} s)" : $"FAIL tick: busy {tickBusy} after {secs:F1} s (expected about 8 s)");
+                simulateCookieStall = false;
+                Step("unloading B normally");
+                await Unload(sessions[B.Id]);
+                log.Add(!sessions.ContainsKey(B.Id) ? "PASS normal unloading still works afterwards" : "FAIL B not unloaded");
+                File.WriteAllLines(outFile!, log);
+                Close();
+                return;
+            }
+            if (selftest == "hang")   // proves the watchdog: never finishes on purpose
+            {
+                log.Add("PASS reached the hang on purpose");
+                Step("waiting forever on purpose");
+                await new TaskCompletionSource().Task;
             }
             if (selftest == "claw2")
             {
