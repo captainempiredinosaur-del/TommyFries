@@ -101,15 +101,15 @@ sealed partial class MainForm
             {
                 // Real inboxes, read-only: reports counts only, never email text. Saves nothing.
                 await OpenClaw();
-                foreach (var a in ClawGmails)
+                foreach (var a in ClawFull)
                 {
                     var ci = clawCache.GetValueOrDefault(a.Id);
                     log.Add($"INFO {a.Name}: state={ci?.State} messages={ci?.Messages.Count} unread={ci?.Unread} address={(ci?.Address != null ? "seen" : "none")}" +
                         (ci == null ? "" : string.Concat(new[] { "from", "subject", "time", "thread" }.Select(f => $" {f}={ci.Messages.Count(m => !string.IsNullOrEmpty((string?)m?[f]))}"))));
                 }
-                bool allOk = ClawGmails.All(a => clawCache.GetValueOrDefault(a.Id)?.State is "ok" or "signedout");
-                Check(allOk && ClawGmails.Any(a => clawCache[a.Id].Messages.Count > 0), "real Gmail inboxes read", "some inboxes failed");
-                Check(ClawGmails.SelectMany(a => clawCache[a.Id].Messages).All(m => !string.IsNullOrEmpty((string?)m?["subject"]) && !string.IsNullOrEmpty((string?)m?["time"])),
+                bool allOk = ClawFull.All(a => clawCache.GetValueOrDefault(a.Id)?.State is "ok" or "signedout");
+                Check(allOk && ClawFull.Any(a => clawCache[a.Id].Messages.Count > 0), "real Gmail inboxes read", "some inboxes failed");
+                Check(ClawFull.SelectMany(a => clawCache[a.Id].Messages).All(m => !string.IsNullOrEmpty((string?)m?["subject"]) && !string.IsNullOrEmpty((string?)m?["time"])),
                     "every message has its subject and time", "some messages came back without subject or time");
                 Check(sessions.Count == 0, "no account was opened or woken", "sessions: " + sessions.Count);
                 File.WriteAllLines(outFile!, log);

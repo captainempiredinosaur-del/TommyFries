@@ -75,7 +75,7 @@ sealed partial class MainForm
             a.Group = "accounts";
             Check(Section.IsMail(a), "it stays an inbox if you drag it to another section", "lost inbox status after moving");
             a.Group = "email";
-            Check(ClawOthers.Contains(a), "Mail Claw lists it under Other inboxes", "not in Mail Claw");
+            Check(ClawFull.Contains(a) && !ClawOthers.Contains(a), "Mail Claw gives it a full inbox card", "not a full card in Mail Claw");
 
             using (var dlg2 = new AddAccountDialog(email, store.Data.Accounts))
             {

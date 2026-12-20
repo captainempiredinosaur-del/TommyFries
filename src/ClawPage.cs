@@ -114,6 +114,7 @@ static class ClawPage
       const addr = el('span', 'addr', a.address || 'address not seen yet');
       addr.title = a.address ? 'Click to copy' : '';
       addr.addEventListener('click', ev => { ev.stopPropagation(); copy(a.address); });
+      addr.addEventListener('contextmenu', ev => { ev.preventDefault(); ev.stopPropagation(); copy(a.address); });
       who.append(addr);
       head.append(who);
       head.append(el('span', 'unread' + (a.unread ? '' : ' zero'), String(a.unread || 0)));
@@ -151,7 +152,7 @@ static class ClawPage
       } else {
         msgs.append(el('div', 'note',
           a.state === 'loading' ? 'Reading this inbox…' :
-          a.state === 'signedout' ? 'This account is not signed in to Gmail. Open it and sign in once.' :
+          a.state === 'signedout' ? 'This account is not signed in. Open it and sign in once.' :
           a.state === 'error' ? "Couldn't read this inbox this time. Try Refresh, or Open it." : 'The inbox is empty.'));
       }
       card.append(msgs);
@@ -170,6 +171,7 @@ static class ClawPage
         who.append(el('div', 'name', a.name + '  ·  ' + a.site));
         const addr = el('span', 'addr', a.address || 'address not seen yet');
         addr.addEventListener('click', () => copy(a.address));
+        addr.addEventListener('contextmenu', ev => { ev.preventDefault(); copy(a.address); });
         who.append(addr);
         const open = el('button', null, 'Open');
         open.addEventListener('click', () => post({ type: 'open', id: a.id }));

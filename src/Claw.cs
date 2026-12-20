@@ -36,10 +36,71 @@ sealed partial class MainForm
     /// <summary>The inbox address read for an account (tests point it at a local fake Gmail).</summary>
     Func<Account, string> ClawUrlFor = _ => "https://mail.google.com/mail/u/0/#inbox";
 
-    static bool IsGmail(Account a) => a.Site == "mail.google.com" || a.Site == "gmail.com";
+    /// <summary>Drifturr Mail's own API base for an account (tests point it at a local fake).</summary>
+    Func<Account, string> ClawDrifturrBase = _ => "https://drifturrmail.com";
 
-    IEnumerable<Account> ClawGmails => DisplayAccounts().Where(IsGmail);
-    IEnumerable<Account> ClawOthers => DisplayAccounts().Where(a => !IsGmail(a) && Section.IsMail(a));
+    static bool IsGmail(Account a) => a.Site == "mail.google.com" || a.Site == "gmail.com";
+    static bool IsDrifturr(Account a) => a.Site == "drifturrmail.com";
+    /// <summary>Inboxes Mail Claw can read in full (messages listed under them).</summary>
+    static bool ClawReads(Account a) => IsGmail(a) || IsDrifturr(a);
+
+    IEnumerable<Account> ClawFull => DisplayAccounts().Where(ClawReads);
+    IEnumerable<Account> ClawOthers => DisplayAccounts().Where(a => !ClawReads(a) && Section.IsMail(a));
+
+    /// <summary>The account's email address: from its tab title, or remembered by Mail Claw. Never changes the account.</summary>
+    string? AddressOf(Account a) =>
+        !string.IsNullOrEmpty(a.Detected) ? a.Detected : store.Data.Claw.Addresses.GetValueOrDefault(a.Id);
+
+    /// <summary>Finds an account's address with a hidden reader when it isn't known yet (Gmail and Drifturr only).</summary>
+    async Task<string?> LookupAddress(Account a)
+    {
+        var known = AddressOf(a);
+        if (known != null || !ClawReads(a) || env == null) return known;
+        try
+        {
+            var got = await ReadInbox(a);
+            if (got.Address == null) return null;
+            store.Data.Claw.Addresses[a.Id] = got.Address;
+            store.Save();
+            InvalidateList();
+            return got.Address;
+        }
+        catch { return null; }
+    }
+
+    void FooterNote(string text)
+    {
+        noteText = text;
+        noteAt = DateTime.Now;
+        UpdateMem();
+    }
+    string noteText = "";
+    DateTime noteAt = DateTime.MinValue;
+
+    async Task CopyAddress(Account a)
+    {
+        string? addr = AddressOf(a);
+        if (addr == null)
+        {
+            FooterNote("Looking up " + a.Name + "'s address…");
+            addr = await LookupAddress(a);
+        }
+        if (addr == null)
+        {
+            FooterNote("Couldn't find " + a.Name + "'s address: open it and sign in once");
+            return;
+        }
+        try { Clipboard.SetText(addr); } catch { }
+        FooterNote("Copied " + addr);
+    }
+
+    void CopyAddresses(IEnumerable<Account> accounts)
+    {
+        var all = accounts.Where(Section.IsMail).Select(AddressOf).Where(x => x != null).Distinct().ToList();
+        if (all.Count == 0) return;
+        try { Clipboard.SetText(string.Join(Environment.NewLine, all)); } catch { }
+        FooterNote($"Copied {all.Count} address{(all.Count == 1 ? "" : "es")}");
+    }
 
     void BuildClaw(Panel side, Control list)
     {
@@ -48,7 +109,7 @@ sealed partial class MainForm
         clawBtn.MouseEnter += (_, _) => { clawHover = true; clawBtn.Invalidate(); };
         clawBtn.MouseLeave += (_, _) => { clawHover = false; clawBtn.Invalidate(); };
         clawBtn.MouseUp += (_, e) => { if (e.Button == MouseButtons.Left) _ = OpenClaw(); };
-        tips.SetToolTip(clawBtn, "Mail Claw: all your saved Gmail inboxes in one list.\nReads each inbox without changing the account.");
+        tips.SetToolTip(clawBtn, "Mail Claw: all your saved Gmail and Drifturr Mail inboxes in one list.\nReads each inbox without changing the account.");
         side.Controls.Add(clawBtn);
         side.Controls.SetChildIndex(clawBtn, side.Controls.GetChildIndex(list) + 1);   // docks right under Search Warrant
     }
@@ -193,20 +254,22 @@ sealed partial class MainForm
         clawBtn.Invalidate();
         try
         {
-            var gmails = ClawGmails.ToList();
+            var gmails = ClawFull.ToList();
             foreach (var a in gmails)
             {
                 if (!clawCache.TryGetValue(a.Id, out var ci)) clawCache[a.Id] = ci = new ClawInbox();
                 ci.State = "loading";
             }
             PushClaw();
-            using var gate = new SemaphoreSlim(2);   // two inboxes at a time keeps memory low
+            using var gmailGate = new SemaphoreSlim(2);      // two Gmail inboxes at a time keeps memory low
+            using var drifturrGate = new SemaphoreSlim(1);   // Drifturr's server answers 503 when pushed: one at a time
             await Task.WhenAll(gmails.Select(async a =>
             {
+                var gate = IsDrifturr(a) ? drifturrGate : gmailGate;
                 await gate.WaitAsync();
                 try
                 {
-                    var got = await ReadGmail(a);
+                    var got = await ReadInbox(a);
                     clawCache[a.Id] = got;
                     if (got.Address != null) store.Data.Claw.Addresses[a.Id] = got.Address;
                 }
@@ -254,6 +317,78 @@ sealed partial class MainForm
               link: (e.getElementsByTagName('link')[0] || { getAttribute: () => '' }).getAttribute('href') || '' })) });
         })()
         """;
+
+    Task<ClawInbox> ReadInbox(Account a) => IsDrifturr(a) ? ReadDrifturr(a) : ReadGmail(a);
+
+    /// <summary>
+    /// Drifturr Mail: the same read-only requests its own page makes (accounts, folders, the first page of INBOX),
+    /// sent from a hidden view in the account's profile so its login cookie goes with them. Nothing is marked read.
+    /// </summary>
+    const string DrifturrScrape = """
+        (async () => {
+          const B = location.pathname.replace(/\/api\/auth\/accounts.*$/, '') + '/api';
+          const get = async (p, h) => {
+            for (let i = 0; ; i++) {
+              const r = await fetch(B + p, { headers: h || {}, credentials: 'same-origin' });
+              if ((r.status >= 500 || r.status == 429) && i < 3) { await new Promise(z => setTimeout(z, 1500 * (i + 1))); continue; }
+              let j = null; try { j = await r.json(); } catch {}
+              return { ok: r.ok, status: r.status, j };
+            }
+          };
+          const acc = await get('/auth/accounts');
+          const list = (acc.j && acc.j.accounts) || [];
+          if (!acc.ok || !list.length) return JSON.stringify({ signedout: acc.ok || acc.status == 401 || acc.status == 403, status: acc.status });
+          let id = null; try { id = localStorage.getItem('oxi-active-account-id'); } catch {}
+          const me = list.find(x => x.id === id) || list[0];
+          const h = { 'X-Active-Account': me.id };
+          const f = await get('/folders', h);
+          const folders = (f.j && f.j.folders) || [];
+          const inbox = folders.find(x => /^inbox$/i.test(x.name)) || { name: 'INBOX' };
+          const m = await get('/folders/' + encodeURIComponent(inbox.name) + '/messages?page=0&per_page=50', h);
+          if (!m.ok) return JSON.stringify({ error: m.status, address: me.email });
+          const now = new Date();
+          const msgs = ((m.j && m.j.messages) || []).map(x => {
+            const d = new Date(x.date); const ok = !isNaN(d);
+            const time = !ok ? '' : d.toDateString() == now.toDateString() ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+              : d.getFullYear() == now.getFullYear() ? d.toLocaleDateString([], { month: 'short', day: 'numeric' }) : d.toLocaleDateString();
+            return { from: x.from_name || x.from_address || '', fromEmail: x.from_address || '', subject: x.subject || '', snippet: x.snippet || '',
+              time, full: ok ? d.toLocaleString() : '', unread: !(x.flags || []).some(g => /seen/i.test(g)), thread: '' };
+          });
+          const unread = typeof inbox.unread_count == 'number' ? inbox.unread_count : msgs.filter(x => x.unread).length;
+          return JSON.stringify({ address: me.email || null, unread, msgs });
+        })()
+        """;
+
+    async Task<ClawInbox> ReadDrifturr(Account a)
+    {
+        var v = new WebView2 { Visible = false, Size = new Size(800, 600), DefaultBackgroundColor = Theme.Bg };
+        host.Controls.Add(v);
+        try
+        {
+            var o = env!.CreateCoreWebView2ControllerOptions();
+            o.ProfileName = a.Id;
+            await v.EnsureCoreWebView2Async(env, o);
+            var c = v.CoreWebView2;
+            c.IsMuted = true;
+            c.NewWindowRequested += (_, e) => e.Handled = true;
+            // A small JSON page on the same site: its cookies apply and none of the mail app has to load.
+            await NavigateAndWait(c, ClawDrifturrBase(a) + "/api/auth/accounts", 30);
+            await c.ExecuteScriptAsync("window.__tf = null; " + DrifturrScrape + ".then(r => window.__tf = r, e => window.__tf = JSON.stringify({ error: String(e) }))");
+            string res = "null";
+            for (int i = 0; i < 150 && res == "null"; i++) { await Task.Delay(200); res = await c.ExecuteScriptAsync("window.__tf"); }
+            if (res == "null") return new ClawInbox { State = "error", Address = AddressOf(a) };
+            var j = JsonNode.Parse(JsonSerializer.Deserialize<string>(res)!)!.AsObject();
+            string? addr = (string?)j["address"] ?? AddressOf(a);
+            if ((bool?)j["signedout"] == true) return new ClawInbox { State = "signedout", Address = AddressOf(a) };
+            if (j["msgs"] is not JsonArray msgs) return new ClawInbox { State = "error", Address = addr };
+            return new ClawInbox { State = "ok", Updated = DateTime.Now.ToString("h:mm tt"), Address = addr, Unread = (int?)j["unread"] ?? 0, Messages = msgs };
+        }
+        finally
+        {
+            host.Controls.Remove(v);
+            v.Dispose();
+        }
+    }
 
     async Task<ClawInbox> ReadGmail(Account a)
     {
@@ -335,7 +470,7 @@ sealed partial class MainForm
     {
         if (clawView?.CoreWebView2 == null || clawReady?.IsCompletedSuccessfully != true) return;
         var gm = new JsonArray();
-        foreach (var a in ClawGmails)
+        foreach (var a in ClawFull)
         {
             clawCache.TryGetValue(a.Id, out var ci);
             gm.Add(new JsonObject
